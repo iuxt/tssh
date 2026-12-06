@@ -44,18 +44,19 @@ const (
 	dynamicForwardEditor
 )
 
+// Vertical navigation follows each endpoint. Tab visits both ports first.
 const (
-	forwardBindHost = iota
-	forwardBindPort
-	forwardTargetHost
+	forwardBindPort = iota
+	forwardBindHost
 	forwardTargetPort
+	forwardTargetHost
 )
 
 var forwardEditorInputs = [...]struct{ label, placeholder string }{
-	{"地址", "默认地址"},
-	{"端口", "必填"},
-	{"地址", "localhost"},
-	{"端口", "必填"},
+	forwardBindPort:   {"监听端口", "必填，如 2222"},
+	forwardBindHost:   {"监听地址", "使用连接默认值"},
+	forwardTargetPort: {"目标端口", "必填，如 8888"},
+	forwardTargetHost: {"目标地址", "localhost"},
 }
 
 type forwardEditorRule struct {
@@ -169,28 +170,20 @@ func (r *forwardEditorRule) configValue(kind forwardEditorKind) (string, int, st
 	return listen + " " + net.JoinHostPort(targetHost, targetPort), 0, ""
 }
 
-func forwardEditorAddress(host, port, defaultHost string) string {
+func forwardEditorAddress(host, port string, listen bool) string {
 	host, port = strings.TrimSpace(host), strings.TrimSpace(port)
-	if host == "" {
-		host = defaultHost
-	}
 	if port == "" {
-		port = "…"
-	} else if port == "0" && defaultHost == "默认" {
-		port = "自动"
+		port = "待填"
+	} else if listen && port == "0" {
+		port = "自动分配"
+	}
+	if host == "" {
+		if listen {
+			return "端口 " + port
+		}
+		host = "localhost"
 	}
 	return net.JoinHostPort(strings.Trim(host, "[]"), port)
-}
-
-func (r *forwardEditorRule) preview(kind forwardEditorKind) string {
-	if r.raw {
-		return "SSH 原文  " + r.text
-	}
-	listen := forwardEditorAddress(r.values[forwardBindHost], r.values[forwardBindPort], "默认")
-	if kind == dynamicForwardEditor {
-		return listen + "  →  SOCKS 请求指定的目标"
-	}
-	return listen + "  →  " + forwardEditorAddress(r.values[forwardTargetHost], r.values[forwardTargetPort], "localhost")
 }
 
 type forwardRulesEditor struct {
@@ -330,6 +323,7 @@ func (p *sshPrompt) updateForwardEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Mod != 0 || !p.mouseInView(msg.X, msg.Y) || promptMouseMode() == tea.MouseModeNone {
 			break
 		}
+		f.err = ""
 		switch msg.Button {
 		case tea.MouseWheelUp:
 			f.selectRule(max(0, f.selected-1), 0)
@@ -364,9 +358,19 @@ func (p *sshPrompt) updateForwardEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 			f.selectRule(max(0, f.selected-1), 0)
 		case "pgdown":
 			f.selectRule(min(len(f.rules)-1, f.selected+1), 0)
-		case "tab", "enter", "down":
+		case "tab", "enter", "shift+tab":
+			order := []int{forwardBindPort, forwardTargetPort, forwardBindHost, forwardTargetHost}
+			if f.fieldCount() < 4 {
+				order = []int{forwardBindPort, forwardBindHost}[:f.fieldCount()]
+			}
+			step := 1
+			if key == "shift+tab" {
+				step = -1
+			}
+			f.selectRule(f.selected, order[(slices.Index(order, f.focus)+step+len(order))%len(order)])
+		case "down":
 			f.selectRule(f.selected, (f.focus+1)%f.fieldCount())
-		case "shift+tab", "up":
+		case "up":
 			f.selectRule(f.selected, (f.focus+f.fieldCount()-1)%f.fieldCount())
 		case "left", "right", "home", "end", "backspace", "delete", "ctrl+u":
 			editEditorText(f.input(), &f.caret, key)
@@ -381,140 +385,240 @@ func (p *sshPrompt) updateForwardEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (f *forwardRulesEditor) sides() (string, string) {
 	if f.kind == remoteForwardEditor {
-		return "SSH 服务器", "本机侧"
+		return "SSH 服务器", "本机"
 	}
-	return "本机", "SSH 服务器侧"
+	return "本机", "SSH 服务器"
 }
 
 func (f *forwardRulesEditor) fieldRow(index, width int) string {
+	rule := &f.rules[f.selected]
+	input, value := forwardEditorInputs[index], rule.values[index]
+	if f.kind == dynamicForwardEditor && index == forwardBindPort {
+		input.placeholder = "必填，如 1080"
+	}
+	if rule.raw {
+		value = rule.text
+		input.label, input.placeholder = "SSH 原文", "输入规则值，每行一条"
+	}
 	focused := f.focus == index
 	marker := "  "
 	if focused {
-		marker = "› "
+		marker = promptColor(promptAccent, "› ")
+		input.label = promptColor(promptAccent, input.label)
 	}
-	input := forwardEditorInputs[index]
-	value := f.rules[f.selected].values[index]
-	if f.rules[f.selected].raw {
-		value = f.rules[f.selected].text
-		input.label, input.placeholder = "SSH 原文", "输入一条 SSH 转发规则"
+	label := marker + input.label + "  "
+	if ansi.StringWidth(label) >= width {
+		label = ""
 	}
-	line := marker + input.label + "  "
-	if width <= ansi.StringWidth(line) {
-		line = ansi.Truncate(marker, max(0, width-1), "")
-	}
-	line += renderEditorText(value, input.placeholder, f.caret, focused, width-ansi.StringWidth(line))
+	text := renderEditorText(value, input.placeholder, f.caret, focused, width-ansi.StringWidth(label))
 	if focused {
-		return promptColor(promptActive, ansi.Strip(line))
+		text = promptColor(promptActive, text)
 	}
-	return line
+	return label + text
 }
+
+func (f *forwardRulesEditor) endpoint(title string, port, width int) []string {
+	border := func(s string) string { return promptColor(promptMuted, s) }
+	heading := " " + title + " "
+	side := border("│")
+	return []string{
+		border("╭─") + promptColor(promptAccent, heading) + border(strings.Repeat("─", width-3-ansi.StringWidth(heading))+"╮"),
+		side + f.fieldRow(port, width-3) + " " + side,
+		side + f.fieldRow(port+1, width-3) + " " + side,
+		border("╰" + strings.Repeat("─", width-2) + "╯"),
+	}
+}
+
+const (
+	forwardMinPanel = 32
+	forwardArrow    = "  →  "
+	forwardColumns  = 2*forwardMinPanel + 5 // five cells for the arrow
+)
 
 func (f *forwardRulesEditor) form(width int) []string {
 	if f.rules[f.selected].raw {
 		return []string{f.fieldRow(0, width)}
 	}
 	listener, target := f.sides()
-	listenWidth, targetWidth := width, width
-	if width >= 66 && f.kind != dynamicForwardEditor {
-		listenWidth = (width - 7) / 2
-		targetWidth = width - listenWidth - 7
-	}
-	listen := []string{
-		promptColor(promptAccent, listener+" · 监听端"),
-		f.fieldRow(forwardBindHost, listenWidth),
-		f.fieldRow(forwardBindPort, listenWidth),
-	}
+	left, right := "入口 · "+listener+"监听", "目标 · "+target+"访问"
 	if f.kind == dynamicForwardEditor {
-		return listen
+		return f.endpoint("本机 SOCKS 代理", forwardBindPort, width)
 	}
-	dest := []string{
-		promptColor(promptAccent, target+" · 目标端"),
-		f.fieldRow(forwardTargetHost, targetWidth),
-		f.fieldRow(forwardTargetPort, targetWidth),
+	if width < forwardColumns {
+		return append(f.endpoint(left, forwardBindPort, width), f.endpoint(right, forwardTargetPort, width)...)
 	}
-	if listenWidth == width {
-		return append(listen, dest...)
-	}
-	listen[0] = fitPromptText(listen[0], listenWidth) + "   →   " + dest[0]
-	for i := 1; i < len(listen); i++ {
-		listen[i] = fitPromptText(listen[i], listenWidth) + "       " + dest[i]
+	w := (width - 5) / 2
+	listen, dest := f.endpoint(left, forwardBindPort, w), f.endpoint(right, forwardTargetPort, width-w-5)
+	for i := range listen {
+		gap := "     "
+		if i == 1 {
+			gap = promptColor(promptAccent, forwardArrow)
+		}
+		listen[i] += gap + dest[i]
 	}
 	return listen
+}
+
+func (f *forwardRulesEditor) hint() string {
+	if f.err != "" {
+		return promptColor("1;31", f.err)
+	}
+	if f.rules[f.selected].raw {
+		return "只填 SSH 配置项的值，可粘贴多条规则，每行一条。"
+	}
+	_, target := f.sides()
+	switch f.focus {
+	case forwardBindPort:
+		if f.kind == dynamicForwardEditor {
+			return "将应用的 SOCKS 代理指向本机此端口，例如 1080。"
+		}
+		if f.rules[f.selected].blank() {
+			if f.kind == remoteForwardEditor {
+				return "例如，访问 SSH 服务器的 2222 端口，就能连接本机的 localhost:8888。"
+			}
+			return "例如，访问本机的 2222 端口，就能连接 SSH 服务器的 localhost:8888。"
+		}
+		return "填 0 自动分配监听端口。按 Tab 填目标端口。"
+	case forwardBindHost:
+		return "留空沿用连接设置。127.0.0.1 仅监听回环地址，* 请求监听所有地址。"
+	case forwardTargetPort:
+		if strings.TrimSpace(f.rules[f.selected].values[forwardTargetHost]) == "" {
+			return "目标地址留空时，localhost 指" + target + "自身。"
+		}
+		return "填写目标服务实际监听的端口。"
+	default:
+		return "留空使用 localhost，指" + target + "自身。也可填写它能访问的主机名或 IP。"
+	}
+}
+
+// Show the edited values in place, keeping both ends visible even for long hosts.
+func (f *forwardRulesEditor) summary(index, panel, prefix int) string {
+	rule := &f.rules[index]
+	if rule.raw {
+		return "SSH 原文  " + rule.text
+	}
+	if rule.blank() {
+		if f.kind == dynamicForwardEditor {
+			return "新规则 · 请填写代理端口"
+		}
+		return "新规则 · 请填写监听端口和目标端口"
+	}
+	width := max(0, panel-prefix)
+	listener, target := f.sides()
+	from := forwardEditorAddress(rule.values[forwardBindHost], rule.values[forwardBindPort], true)
+	to := forwardEditorAddress(rule.values[forwardTargetHost], rule.values[forwardTargetPort], false)
+	if width >= 55 {
+		from = listener + " " + from
+		to = target + "访问 " + to
+	}
+	if f.kind == dynamicForwardEditor {
+		to = "SSH 服务器访问 SOCKS 请求指定的目标"
+	}
+	space := max(0, width-ansi.StringWidth(forwardArrow))
+	arrowAt := (panel-5)/2 - prefix
+	// On stacked layouts there is no column divider to align with.
+	if panel < forwardColumns {
+		arrowAt = min(ansi.StringWidth(from), max(space/2, space-ansi.StringWidth(to)))
+	}
+	left := min(space, max(0, arrowAt))
+	return fitPromptText(truncatePromptMiddle(from, left), left) + promptColor(promptAccent, forwardArrow) + truncatePromptMiddle(to, space-left)
+}
+
+func (f *forwardRulesEditor) ruleRows(width, count int) []string {
+	count = min(count, len(f.rules))
+	start := max(0, min(f.selected-count/2, len(f.rules)-count))
+	var rows []string
+	for i := start; i < start+count; i++ {
+		label := fmt.Sprintf("  %d  ", i+1)
+		if i == f.selected {
+			label = promptColor(promptAccent, fmt.Sprintf("● %d  ", i+1))
+		}
+		prefix := ansi.StringWidth(label)
+		rows = append(rows, label+f.summary(i, width, prefix))
+	}
+	return rows
+}
+
+func forwardShortcuts(raw bool, width int) []string {
+	mode := "SSH 原文"
+	if raw {
+		mode = "返回表单"
+	}
+	actions := []string{promptShortcut("Ctrl+S", "应用到表单"), promptShortcut("Esc", "取消")}
+	if !raw {
+		actions = append(actions, promptShortcut("Tab", "下一项"), promptShortcut("↑↓", "上下移动"))
+	}
+	manage := []string{promptShortcut("Ctrl+N", "新增"), promptShortcut("Ctrl+D", "删除"),
+		promptShortcut("PgUp/PgDn", "切换规则"), promptShortcut("Ctrl+R", mode)}
+	var keys []string
+	for _, group := range [][]string{actions, manage} {
+		line := ""
+		for _, key := range group {
+			if line != "" && ansi.StringWidth(line+"   "+key) > width {
+				keys = append(keys, line)
+				line = ""
+			}
+			if line != "" {
+				line += "   "
+			}
+			line += key
+		}
+		keys = append(keys, line)
+	}
+	return keys
 }
 
 func (p *sshPrompt) forwardEditorView() tea.View {
 	e, f := p.editor, p.editor.forward
 	width, height := max(1, p.width), max(1, p.height)
-	panel := min(92, width)
-	margin := (width - panel) / 2
-	field := hostEditorFields[e.focus]
+	panel := min(84, width)
 	rule := &f.rules[f.selected]
-	counter := fmt.Sprintf("%d / %d", f.selected+1, len(f.rules))
-	if len(f.rules) == 1 && rule.blank() {
-		counter = "新规则"
+	counter := fmt.Sprintf("规则 %d / %d", f.selected+1, len(f.rules))
+	if rule.blank() {
+		counter += " · 新建"
 	}
-	title := promptColor(promptAccent, field.label)
-	if panel >= 26 {
-		title = fitPromptText(title, panel-ansi.StringWidth(counter)-2) + "  " + promptColor(promptMuted, counter)
+	title := promptColor(promptAccent, hostEditorFields[e.focus].label) + "    " + counter
+	status := f.hint()
+	keys := forwardShortcuts(rule.raw, panel)
+
+	var form []string
+	if panel >= forwardMinPanel {
+		form = f.form(panel)
 	}
-	form := f.form(panel)
-	status := promptColor(promptMuted, "监听地址留空时采用连接默认设置")
-	if rule.raw {
-		status = promptColor(promptMuted, "可粘贴多条 SSH 转发规则，每行一条")
-	}
-	if f.err != "" {
-		status = promptColor("1;31", f.err)
-	}
-	actions := promptShortcut("Ctrl+S", "应用") + "  " + promptShortcut("Esc", "放弃")
-	edit := "Ctrl+R 规则原文"
-	if rule.raw {
-		edit = "Ctrl+R 返回表单"
-	} else {
-		actions += "  " + promptShortcut("Tab", "切换输入")
-	}
-	keys := []string{actions, "Ctrl+N 添加  Ctrl+D 删除", "PgUp/PgDn 换规则  " + edit}
-	preview := promptColor(promptMuted, "预览  ") + rule.preview(f.kind)
 	var lines []string
-	switch {
-	case height <= 4:
-		lines = append([]string{f.fieldRow(f.focus, panel), status}, keys...)
-	case height < len(form)+6:
-		side := "监听"
-		if f.focus >= forwardTargetHost {
-			side = "目标"
+	if len(form) == 0 || height < len(form)+4 {
+		// Always keep the active input and validation message on screen.
+		if height >= 3 {
+			lines = append(lines, title)
 		}
-		prefix := ""
-		if !rule.raw && panel >= 12 {
-			prefix = promptColor(promptAccent, side) + "  "
-		}
-		activeRow := prefix + f.fieldRow(f.focus, panel-ansi.StringWidth(prefix))
-		lines = append([]string{title, activeRow, preview, status}, keys...)
-	default:
-		lines = []string{title}
-		if available := height - len(form) - 10; available >= 1 {
-			lines = append(lines, promptColor(promptMuted, field.hint), "",
-				promptColor(promptAccent, "转发规则"))
-			count := min(5, min(len(f.rules), available))
-			start := max(0, min(f.selected-count/2, len(f.rules)-count))
-			for i := start; i < start+count; i++ {
-				marker := "  "
-				if i == f.selected {
-					marker = "› "
-				}
-				summary := f.rules[i].preview(f.kind)
-				if f.rules[i].blank() {
-					summary = "新规则"
-				}
-				lines = append(lines, fmt.Sprintf("%s%d  %s", marker, i+1, summary))
-			}
+		lines = append(lines, f.fieldRow(f.focus, panel))
+	} else {
+		lines = append([]string{title}, form...)
+	}
+	if panel >= forwardMinPanel && height-len(lines)-len(keys) >= 2 {
+		lines = append(lines, strings.Split(ansi.Hardwrap(status, panel, true), "\n")...)
+	} else {
+		lines = append(lines, status)
+	}
+	space := height - len(lines) - len(keys)
+	if space >= 5 {
+		lines = slices.Insert(lines, 1, "")
+		space--
+	}
+	if space >= 4 {
+		lines = append(lines, "", promptColor(promptAccent, "转发路径"))
+		space -= 2
+	}
+	if space >= 1 {
+		rows := f.ruleRows(panel, min(5, max(1, space-1)))
+		lines = append(lines, rows...)
+		if space > len(rows) {
 			lines = append(lines, "")
 		}
-		lines = append(lines, form...)
-		lines = append(lines, preview, status)
-		lines = append(lines, keys...)
 	}
+	lines = append(lines, keys...)
 	for i, line := range lines {
 		lines[i] = fitPromptText(line, panel)
 	}
-	return renderHostEditorView(lines, width, height, margin)
+	return renderHostEditorView(lines, width, height, (width-panel)/2)
 }
