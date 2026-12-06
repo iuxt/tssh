@@ -40,7 +40,9 @@ var promptSelectedIcon = "✓"
 const (
 	defaultPromptPageSize = 10
 	defaultPromptWidth    = 80
-	promptChromeRows      = 7
+	promptPanelTop        = 3
+	promptBodyTop         = promptPanelTop + 2
+	promptChromeRows      = promptBodyTop + 2
 )
 
 // sshPrompt owns selection and search state; rendering lives in prompt_style.go.
@@ -100,14 +102,18 @@ func matchHost(h *sshHost, keywords []string) bool {
 }
 
 func (p *sshPrompt) filterHosts() {
+	selected := p.currentHost()
 	keywords := strings.Fields(strings.ToLower(p.keywords + " " + p.query))
 	p.visible = nil
+	p.cursor, p.detailOffset = 0, 0
 	for _, host := range p.hosts {
 		if matchHost(host, keywords) {
+			if host == selected {
+				p.cursor = len(p.visible)
+			}
 			p.visible = append(p.visible, host)
 		}
 	}
-	p.cursor, p.detailOffset = 0, 0
 }
 
 func (p *sshPrompt) move(offset int) {

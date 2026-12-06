@@ -153,6 +153,44 @@ func TestPromptSearchEditingAndPaste(t *testing.T) {
 	assert.True(t, p.quit)
 }
 
+func TestPromptSearchKeepsSelectedHost(t *testing.T) {
+	p := newSSHPrompt(promptTestHosts(), "")
+	pressPrompt(p, "end")
+	selected := p.currentHost()
+	pressPrompt(p, "/")
+	assert.Same(t, selected, p.currentHost())
+	pressPrompt(p, "生产")
+	assert.Same(t, selected, p.currentHost())
+	pressPrompt(p, "enter")
+	assert.Same(t, selected, p.currentHost())
+	pressPrompt(p, "ctrl+e")
+	assert.Same(t, selected, p.currentHost())
+}
+
+func TestPromptHomeActionsFollowState(t *testing.T) {
+	p := newSSHPrompt(promptTestHosts(), "")
+	p.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
+	view := func() string { return ansi.Strip(p.View().Content) }
+	assert.Contains(t, view(), "Enter  连接")
+	assert.Contains(t, view(), "v 详情")
+	pressPrompt(p, "down")
+	pressPrompt(p, "v")
+	assert.Contains(t, view(), "admin@db.example.com:2222")
+	assert.Contains(t, view(), "Esc 列表")
+	pressPrompt(p, "/")
+	assert.Contains(t, view(), "Enter 锁定筛选")
+	assert.NotContains(t, view(), "Enter  连接")
+	pressPrompt(p, strings.Repeat("生产环境", 20)+"测试")
+	assert.Contains(t, view(), "测试▏")
+	assert.NotContains(t, view(), "锁定筛选")
+	assert.Contains(t, view(), "Ctrl+E 清空")
+	p.Update(tea.WindowSizeMsg{Width: 18, Height: 4})
+	assert.Contains(t, view(), "测试▏")
+	pressPrompt(p, "ctrl+e")
+	assert.Contains(t, view(), "开发环境")
+	assert.Contains(t, view(), "↵ 连接")
+}
+
 func TestPromptNavigationAndResize(t *testing.T) {
 	hosts := make([]*sshHost, 40)
 	for i := range hosts {
@@ -241,9 +279,12 @@ func TestPromptEmptyAndHelpStates(t *testing.T) {
 func TestPromptHostColumnsStayAligned(t *testing.T) {
 	for _, width := range []int{38, 50, 70} {
 		for _, host := range promptTestHosts() {
-			row := promptHostColumns(host.Alias, host.Host, width)
+			row := promptHostColumns(host.Alias, host.Host, host.GroupLabels, width)
 			assert.Equal(t, width, ansi.StringWidth(row))
 			assert.Contains(t, row, host.Host)
+			if width >= 48 {
+				assert.Contains(t, row, host.GroupLabels)
+			}
 		}
 	}
 	first := truncatePromptMiddle("production-europe-primary", 15)

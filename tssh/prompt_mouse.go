@@ -26,8 +26,6 @@ package tssh
 
 import tea "charm.land/bubbletea/v2"
 
-const promptBodyTop = 5
-
 func promptMouseMode() tea.MouseMode {
 	// The legacy Windows reader is a byte stream: native console mouse records
 	// are unavailable there. Keep keyboard navigation usable in that fallback.
@@ -49,7 +47,7 @@ func (p *sshPrompt) mousePanel(x int) (details, valid bool) {
 	if x < left {
 		return false, true
 	}
-	if x >= left+3 {
+	if x >= left+promptPanelGap {
 		return true, true
 	}
 	return false, false
@@ -57,7 +55,7 @@ func (p *sshPrompt) mousePanel(x int) (details, valid bool) {
 
 func (p *sshPrompt) wheelPrompt(msg tea.MouseWheelMsg) {
 	if !p.mouseInView(msg.X, msg.Y) || msg.Mod != 0 || p.height < promptChromeRows+1 ||
-		promptMouseMode() == tea.MouseModeNone || msg.Y < 3 || msg.Y >= promptBodyTop+p.pageSize() {
+		promptMouseMode() == tea.MouseModeNone || msg.Y < promptPanelTop || msg.Y >= promptBodyTop+p.pageSize() {
 		return
 	}
 	delta := 0
