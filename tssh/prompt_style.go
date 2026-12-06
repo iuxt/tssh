@@ -179,13 +179,14 @@ func (p *sshPrompt) detailHeading(lines int) string {
 
 func promptHelp(width int) []string {
 	entries := []string{
-		"滚轮操作  滚轮浏览指针所在面板和帮助，编辑表单中切换字段；鼠标点击不触发操作",
+		"滚轮操作  滚轮浏览指针所在面板和帮助，编辑表单中切换字段，转发规则页中切换规则",
 		"管理配置  n / N 新增主机；e / E 编辑选中主机（浏览时）；Ctrl+S 保存，Esc 取消",
 		"删除主机  Delete / F6（浏览时）；弹窗默认取消，选择删除后 Enter 或按 y 确认，Esc / n 取消",
 		"调整顺序  列表浏览时 PageUp 上移、PageDown 下移选中主机一位，自动保存；筛选后仅交换相邻匹配主机",
-		"填写表单  Tab / Shift+Tab 或 ↑↓ 切换字段；←→ / Home / End 移动输入光标；Ctrl+U 清空字段",
+		"填写表单  Tab / Shift+Tab 或 ↑↓ 切换字段；PgUp / PgDn 切换分组；←→ / Home / End 移动光标；Ctrl+U 清空字段",
 		"切换选项  yes / no 字段按空格切换；主机密钥检查与终端分配按空格循环可选值；Ctrl+U 恢复继承",
-		"多值配置  私钥与端口转发可用 Ctrl+N 添加一行，也可粘贴多行；留空使用继承值或默认值",
+		"端口转发  表单中按 F5 跳到转发分组，Enter 管理规则；规则页内 Ctrl+N 添加，Ctrl+D 删除",
+		"私钥配置  Ctrl+N 添加一行，也可粘贴多行；留空使用继承值或默认值",
 		"切换面板  v / V 切换左右面板；亮色 ● 标题表示当前操作区域，另一侧显示 ○；窄屏时切换列表 / 详情页",
 		"全部配置  a / A 切换已配置项 / 全部配置；默认只显示已配置项",
 		"滚动详情  切到详情后，↑↓ 滚动、←→ / PageUp / PageDown 翻页、Home / End 首尾，Esc 返回",

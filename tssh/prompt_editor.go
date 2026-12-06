@@ -40,6 +40,7 @@ type hostEditorField struct {
 	key, label, group, hint string
 	multi, secret           bool
 	choices                 []string
+	forward                 forwardEditorKind
 }
 
 var hostEditorFields = []hostEditorField{
@@ -55,13 +56,13 @@ var hostEditorFields = []hostEditorField{
 	{key: "PreferredAuthentications", label: "认证顺序", group: "认证", hint: "例如 publickey,keyboard-interactive,password"},
 	{key: "PasswordAuthentication", label: "密码认证", group: "认证", hint: "yes / no", choices: []string{"yes", "no"}},
 	{key: "PubkeyAuthentication", label: "公钥认证", group: "认证", hint: "yes / no", choices: []string{"yes", "no"}},
-	{key: "ProxyJump", label: "跳板机", group: "代理与转发", hint: "例如 bastion 或 user@host:22；多跳用逗号分隔"},
-	{key: "ProxyCommand", label: "代理命令", group: "代理与转发", hint: "例如 ssh -W %h:%p bastion；与 ProxyJump 二选一"},
-	{key: "ForwardAgent", label: "转发认证代理", group: "代理与转发", hint: "yes / no", choices: []string{"yes", "no"}},
-	{key: "LocalForward", label: "本地端口转发", group: "代理与转发", hint: "例如 8080 localhost:80；Ctrl+N 添加多条", multi: true},
-	{key: "RemoteForward", label: "远程端口转发", group: "代理与转发", hint: "例如 9000 localhost:3000；Ctrl+N 添加多条", multi: true},
-	{key: "DynamicForward", label: "SOCKS 代理", group: "代理与转发", hint: "例如 127.0.0.1:1080；Ctrl+N 添加多条", multi: true},
-	{key: "ExitOnForwardFailure", label: "转发失败退出", group: "代理与转发", hint: "yes / no", choices: []string{"yes", "no"}},
+	{key: "ProxyJump", label: "跳板机", group: "代理", hint: "例如 bastion 或 user@host:22；多跳用逗号分隔"},
+	{key: "ProxyCommand", label: "代理命令", group: "代理", hint: "例如 ssh -W %h:%p bastion；与 ProxyJump 二选一"},
+	{key: "ForwardAgent", label: "转发认证代理", group: "代理", hint: "yes / no", choices: []string{"yes", "no"}},
+	{key: "LocalForward", label: "本地端口转发", group: "端口转发", hint: "在本机监听，由 SSH 服务器访问目标服务", multi: true, forward: localForwardEditor},
+	{key: "RemoteForward", label: "远程端口转发", group: "端口转发", hint: "在 SSH 服务器监听，由本机访问目标服务", multi: true, forward: remoteForwardEditor},
+	{key: "DynamicForward", label: "SOCKS 代理", group: "端口转发", hint: "在本机监听 SOCKS 请求，由 SSH 服务器访问请求的目标", multi: true, forward: dynamicForwardEditor},
+	{key: "ExitOnForwardFailure", label: "转发失败退出", group: "端口转发", hint: "yes / no", choices: []string{"yes", "no"}},
 	{key: "ConnectTimeout", label: "连接超时", group: "连接行为", hint: "非负整数，单位秒"},
 	{key: "ServerAliveInterval", label: "SSH 保活间隔", group: "连接行为", hint: "非负整数，单位秒；0 关闭协议层保活"},
 	{key: "ServerAliveCountMax", label: "SSH 保活重试次数", group: "连接行为", hint: "非负整数"},
@@ -90,6 +91,7 @@ type hostConfigEditor struct {
 	focus, caret    int
 	passwordChanged bool
 	err             string
+	forward         *forwardRulesEditor
 }
 
 func (p *sshPrompt) openEditor(create bool) {
@@ -140,8 +142,18 @@ func (e *hostConfigEditor) value(key string) (string, string) {
 
 func (e *hostConfigEditor) insert(text string) {
 	field := hostEditorFields[e.focus]
-	text = strings.Map(func(r rune) rune {
-		if r == '\n' && field.multi {
+	if !insertEditorText(&e.values[e.focus], &e.caret, text, field.multi) {
+		return
+	}
+	if field.key == "Password" {
+		e.passwordChanged = true
+	}
+	e.err = ""
+}
+
+func cleanEditorText(text string, multi bool) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' && multi {
 			return r
 		}
 		if unicode.IsControl(r) {
@@ -152,16 +164,45 @@ func (e *hostConfigEditor) insert(text string) {
 		}
 		return r
 	}, strings.ReplaceAll(text, "\r\n", "\n"))
+}
+
+func insertEditorText(value *string, caret *int, text string, multi bool) bool {
+	text = cleanEditorText(text, multi)
 	if text == "" {
-		return
+		return false
 	}
-	chars := []rune(e.values[e.focus])
-	e.values[e.focus] = string(chars[:e.caret]) + text + string(chars[e.caret:])
-	e.caret += len([]rune(text))
-	if field.key == "Password" {
-		e.passwordChanged = true
+	chars := []rune(*value)
+	*value = string(chars[:*caret]) + text + string(chars[*caret:])
+	*caret += len([]rune(text))
+	return true
+}
+
+func editEditorText(value *string, caret *int, key string) bool {
+	switch key {
+	case "left":
+		*caret = max(0, *caret-1)
+	case "right":
+		*caret = min(len([]rune(*value)), *caret+1)
+	case "home":
+		*caret = 0
+	case "end":
+		*caret = len([]rune(*value))
+	case "ctrl+u":
+		*value, *caret = "", 0
+		return true
+	case "backspace", "delete":
+		chars := []rune(*value)
+		index := *caret
+		if key == "backspace" {
+			index--
+		}
+		if index >= 0 && index < len(chars) {
+			*value = string(chars[:index]) + string(chars[index+1:])
+			*caret = index
+			return true
+		}
 	}
-	e.err = ""
+	return false
 }
 
 func (p *sshPrompt) cycleEditorChoice() bool {
@@ -188,13 +229,37 @@ func (p *sshPrompt) cycleEditorChoice() bool {
 	return true
 }
 
+func (e *hostConfigEditor) focusField(index int) {
+	e.focus, e.caret = index, len([]rune(e.values[index]))
+}
+
+func (e *hostConfigEditor) jumpGroup(delta int) {
+	current := hostEditorFields[e.focus].group
+	for i := e.focus + delta; i >= 0 && i < len(hostEditorFields); i += delta {
+		group := hostEditorFields[i].group
+		if group != current {
+			e.focusField(slices.IndexFunc(hostEditorFields, func(field hostEditorField) bool { return field.group == group }))
+			return
+		}
+	}
+}
+
 func (p *sshPrompt) updateEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 	e := p.editor
+	if e.forward != nil {
+		return p.updateForwardEditor(msg)
+	}
+	field := hostEditorFields[e.focus]
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		p.width, p.height = max(1, msg.Width), max(1, msg.Height)
 	case tea.PasteMsg:
-		e.insert(msg.Content)
+		if field.forward != 0 {
+			e.openForwardEditor()
+			e.forward.pasteRules(msg.Content)
+		} else {
+			e.insert(msg.Content)
+		}
 	case tea.MouseWheelMsg:
 		p.wheelEditor(msg)
 	case tea.KeyPressMsg:
@@ -209,44 +274,39 @@ func (p *sshPrompt) updateEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.notice = "已取消，配置未保存"
 		case "ctrl+s":
 			p.saveEditor()
+		case "f5":
+			e.focusField(slices.IndexFunc(hostEditorFields, func(field hostEditorField) bool {
+				return field.forward == localForwardEditor
+			}))
+		case "pgup":
+			e.jumpGroup(-1)
+		case "pgdown":
+			e.jumpGroup(1)
 		case "tab", "down", "enter", "shift+tab", "up":
+			if key == "enter" && field.forward != 0 {
+				e.openForwardEditor()
+				break
+			}
 			delta := 1
 			if key == "shift+tab" || key == "up" {
 				delta = -1
 			}
-			e.focus = (e.focus + delta + len(hostEditorFields)) % len(hostEditorFields)
-			e.caret = len([]rune(e.values[e.focus]))
-		case "left":
-			e.caret = max(0, e.caret-1)
-		case "right":
-			e.caret = min(len([]rune(e.values[e.focus])), e.caret+1)
-		case "home":
-			e.caret = 0
-		case "end":
-			e.caret = len([]rune(e.values[e.focus]))
-		case "ctrl+u":
-			e.values[e.focus], e.caret = "", 0
-			if hostEditorFields[e.focus].key == "Password" {
-				e.passwordChanged = true
-			}
+			e.focusField((e.focus + delta + len(hostEditorFields)) % len(hostEditorFields))
 		case "ctrl+n":
-			if hostEditorFields[e.focus].multi {
+			if field.forward != 0 {
+				e.openForwardEditor()
+				e.forward.addRule()
+			} else if field.multi {
 				e.insert("\n")
 			}
-		case "backspace", "delete":
-			chars := []rune(e.values[e.focus])
-			index := e.caret
-			if key == "backspace" {
-				index--
-			}
-			if index >= 0 && index < len(chars) {
-				e.values[e.focus] = string(chars[:index]) + string(chars[index+1:])
-				e.caret = index
-				if hostEditorFields[e.focus].key == "Password" {
-					e.passwordChanged = true
-				}
+		case "left", "right", "home", "end", "ctrl+u", "backspace", "delete":
+			if field.forward == 0 && editEditorText(&e.values[e.focus], &e.caret, key) && field.key == "Password" {
+				e.passwordChanged = true
 			}
 		default:
+			if field.forward != 0 {
+				break
+			}
 			if msg.Text == " " && p.cycleEditorChoice() {
 				break
 			}
@@ -436,6 +496,13 @@ func (p *sshPrompt) saveEditor() {
 func (e *hostConfigEditor) displayValue(index, width int) string {
 	field := hostEditorFields[index]
 	value := e.values[index]
+	if field.forward != 0 {
+		summary := "添加规则 ↵"
+		if count := len(forwardEditorLines(value)); count > 0 {
+			summary = fmt.Sprintf("%d 条规则 ↵", count)
+		}
+		return fitPromptText(summary, width)
+	}
 	if field.secret {
 		value = strings.Repeat("•", len([]rune(value)))
 	}
@@ -447,17 +514,27 @@ func (e *hostConfigEditor) displayValue(index, width int) string {
 				value = "（已设置，输入替换）"
 			}
 		}
-		if index == e.focus {
-			return "▏" + fitPromptText(value, max(0, width-1))
-		}
-		return promptColor(promptMuted, fitPromptText(value, width))
+		return renderEditorText("", value, e.caret, index == e.focus, width)
 	}
-	if index != e.focus {
+	return renderEditorText(value, "", e.caret, index == e.focus, width)
+}
+
+func renderEditorText(value, placeholder string, caret int, focused bool, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if value == "" {
+		if focused {
+			return "▏" + fitPromptText(placeholder, width-1)
+		}
+		return promptColor(promptMuted, fitPromptText(placeholder, width))
+	}
+	if !focused {
 		return fitPromptText(strings.ReplaceAll(value, "\n", " ⏎ "), width)
 	}
 	chars := []rune(value)
-	before := strings.ReplaceAll(string(chars[:e.caret]), "\n", " ⏎ ")
-	after := strings.ReplaceAll(string(chars[e.caret:]), "\n", " ⏎ ")
+	before := strings.ReplaceAll(string(chars[:caret]), "\n", " ⏎ ")
+	after := strings.ReplaceAll(string(chars[caret:]), "\n", " ⏎ ")
 	// Reserve a cell for the caret, including at the end of a long CJK path.
 	if ansi.StringWidth(before) >= width {
 		before = ansi.TruncateLeft(before, ansi.StringWidth(before)-max(0, (width-2)/2), "…")
@@ -543,8 +620,34 @@ func (e *hostConfigEditor) formRows(width, height int) []string {
 	return lines
 }
 
+func (e *hostConfigEditor) groupNavigation(width int) string {
+	active := hostEditorFields[e.focus].group
+	var groups []string
+	previous := ""
+	for _, field := range hostEditorFields {
+		if field.group == previous {
+			continue
+		}
+		style := promptMuted
+		if field.group == active {
+			style = promptActive
+		}
+		groups = append(groups, promptColor(style, field.group))
+		previous = field.group
+	}
+	keys := promptShortcut("PgUp/PgDn", "切换分组")
+	line := strings.Join(groups, "  /  ") + "    " + keys
+	if ansi.StringWidth(line) > width {
+		return promptColor(promptAccent, active) + "    " + keys
+	}
+	return line
+}
+
 func (p *sshPrompt) editorView() tea.View {
 	e := p.editor
+	if e.forward != nil {
+		return p.forwardEditorView()
+	}
 	width, height := max(1, p.width), max(1, p.height)
 	title := "新增主机配置"
 	if e.block >= 0 {
@@ -564,7 +667,7 @@ func (p *sshPrompt) editorView() tea.View {
 		label := "› " + field.label + "："
 		lines = []string{promptColor(promptAccent, title),
 			label + e.displayValue(e.focus, max(1, width-ansi.StringWidth(label))),
-			promptColor(hintStyle, hint), "Ctrl+S保存 Esc取消 Tab切换"}
+			promptColor(hintStyle, hint), "Ctrl+S保存 Esc取消 F5转发"}
 	} else {
 		panelWidth := min(width, 112)
 		margin = (width - panelWidth) / 2
@@ -573,7 +676,7 @@ func (p *sshPrompt) editorView() tea.View {
 		titleWidth := panelWidth - ansi.StringWidth(position) - 2
 		lines = []string{promptColor(promptAccent, fitPromptText(title, titleWidth)) + "  " + promptColor(promptMuted, position),
 			promptColor(promptMuted, "文件："+truncatePromptMiddle(e.document.path, panelWidth-6)),
-			promptColor(promptMuted, "仅修改此 Host · 留空继承配置 · 扩展 password 文件优先")}
+			e.groupNavigation(panelWidth)}
 		border := func(left, right string) string {
 			return promptColor(promptMuted, left+strings.Repeat("─", panelWidth-2)+right)
 		}
@@ -590,9 +693,11 @@ func (p *sshPrompt) editorView() tea.View {
 			}
 			lines = append(lines, promptColor(hintStyle, line))
 		}
-		lines = append(lines, promptShortcut("Ctrl+S", "保存")+"  "+promptShortcut("Esc", "取消"))
+		lines = append(lines, promptShortcut("Ctrl+S", "保存")+"  "+promptShortcut("Esc", "取消")+"  "+promptShortcut("F5", "端口转发"))
 		keys := "Tab/↑↓ 切换  ←→ 移动  Ctrl+U 清空"
-		if len(field.choices) > 0 {
+		if field.forward != 0 {
+			keys = "Enter 管理规则  Tab/↑↓ 切换字段"
+		} else if len(field.choices) > 0 {
 			keys = "Tab/↑↓ 切换  空格切换选项  Ctrl+U 清空"
 		} else if field.multi {
 			keys = "Tab/↑↓ 切换  Ctrl+U 清空  Ctrl+N 添加一行"
@@ -602,6 +707,10 @@ func (p *sshPrompt) editorView() tea.View {
 		}
 		lines = append(lines, promptColor(promptMuted, keys))
 	}
+	return renderHostEditorView(lines, width, height, margin)
+}
+
+func renderHostEditorView(lines []string, width, height, margin int) tea.View {
 	lines = lines[:min(len(lines), height)]
 	for i := range lines {
 		lines[i] = fitPromptText(strings.Repeat(" ", margin)+lines[i], width)

@@ -100,6 +100,5 @@ func (p *sshPrompt) wheelEditor(msg tea.MouseWheelMsg) {
 		return
 	}
 	e := p.editor
-	e.focus = max(0, min(e.focus+delta, len(hostEditorFields)-1))
-	e.caret = len([]rune(e.values[e.focus]))
+	e.focusField(max(0, min(e.focus+delta, len(hostEditorFields)-1)))
 }

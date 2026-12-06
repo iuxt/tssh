@@ -51,6 +51,8 @@ func pressPrompt(p *sshPrompt, key string) tea.Cmd {
 		msg.Code = tea.KeyF2
 	case "f3":
 		msg.Code = tea.KeyF3
+	case "f5":
+		msg.Code = tea.KeyF5
 	case "f6":
 		msg.Code = tea.KeyF6
 	case "delete":
@@ -64,6 +66,8 @@ func pressPrompt(p *sshPrompt, key string) tea.Cmd {
 		msg.Code = tea.KeyPgUp
 	case "enter":
 		msg.Code = tea.KeyEnter
+	case "tab":
+		msg.Code = tea.KeyTab
 	case "esc":
 		msg.Code = tea.KeyEscape
 	case "backspace":

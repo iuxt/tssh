@@ -593,7 +593,11 @@ func TestPromptEditorAlignedColumnsAndFocus(t *testing.T) {
 					require.Equal(t, column, ansi.StringWidth(before), "labels must align across groups")
 					if strings.Contains(before, "› "+field.label) {
 						foundFocus = true
-						assert.Contains(t, line, "▏", "focused input must retain its caret")
+						if field.forward != 0 {
+							assert.Contains(t, line, "↵", "forwarding fields open the rule editor")
+						} else {
+							assert.Contains(t, line, "▏", "focused input must retain its caret")
+						}
 						if size[0] >= 96 {
 							assert.Contains(t, line, field.key)
 						}
@@ -718,4 +722,136 @@ func TestPromptLetterShortcutsRespectInputAndHelp(t *testing.T) {
 	pressPrompt(p, "ctrl+e")
 	assert.Empty(t, p.keywords)
 	assert.Empty(t, p.query)
+}
+
+func TestPromptForwardEditorCreateRules(t *testing.T) {
+	const original = "Host existing\n HostName existing.example\n"
+	p, path := editorTestPrompt(t, original)
+	p.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	pressPrompt(p, "n")
+	pressPrompt(p, "dev")
+	pressPrompt(p, "pgdown")
+	assert.Equal(t, "认证", hostEditorFields[p.editor.focus].group)
+	pressPrompt(p, "pgup")
+	assert.Equal(t, "Host", hostEditorFields[p.editor.focus].key)
+	pressPrompt(p, "f5")
+	assert.Equal(t, "LocalForward", hostEditorFields[p.editor.focus].key)
+	pressPrompt(p, "enter")
+	require.NotNil(t, p.editor.forward)
+	view := ansi.Strip(p.View().Content)
+	assert.Contains(t, view, "本机 · 监听端")
+	assert.Contains(t, view, "SSH 服务器侧 · 目标端")
+
+	pressPrompt(p, "65536")
+	pressPrompt(p, "ctrl+s")
+	require.NotNil(t, p.editor.forward)
+	assert.Contains(t, p.editor.forward.err, "监听端口")
+	pressPrompt(p, "ctrl+u")
+	pressPrompt(p, "8080")
+	pressPrompt(p, "tab")
+	pressPrompt(p, "tab")
+	pressPrompt(p, "ctrl+s")
+	assert.Contains(t, p.editor.forward.err, "目标端口")
+	assert.Equal(t, forwardTargetPort, p.editor.forward.focus)
+	pressPrompt(p, "80")
+	assert.Contains(t, ansi.Strip(p.View().Content), "默认:8080  →  localhost:80")
+
+	pressPrompt(p, "ctrl+n")
+	pressPrompt(p, "9090")
+	pressPrompt(p, "pgup")
+	assert.Equal(t, 0, p.editor.forward.selected)
+	pressPrompt(p, "pgdown")
+	pressPrompt(p, "ctrl+d")
+	pressPrompt(p, "ctrl+s")
+	require.Nil(t, p.editor.forward)
+	assert.Contains(t, ansi.Strip(p.View().Content), "1 条规则")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(data), "applying a rule only updates the form")
+
+	pressPrompt(p, "down")
+	pressPrompt(p, "enter")
+	view = ansi.Strip(p.View().Content)
+	assert.Contains(t, view, "SSH 服务器 · 监听端")
+	assert.Contains(t, view, "本机侧 · 目标端")
+	pressPrompt(p, "up")
+	pressPrompt(p, "[::1]")
+	pressPrompt(p, "tab")
+	pressPrompt(p, "9000")
+	pressPrompt(p, "tab")
+	pressPrompt(p, "::1")
+	pressPrompt(p, "tab")
+	pressPrompt(p, "3000")
+	pressPrompt(p, "ctrl+s")
+	require.Nil(t, p.editor.forward)
+
+	pressPrompt(p, "down")
+	pressPrompt(p, "enter")
+	pressPrompt(p, "1080")
+	assert.Contains(t, ansi.Strip(p.View().Content), "SOCKS 请求指定的目标")
+	pressPrompt(p, "ctrl+s")
+	pressPrompt(p, "ctrl+s")
+	require.Nil(t, p.editor, p.notice)
+	assert.Equal(t, []string{"8080 localhost:80"}, getAllConfig("dev", "LocalForward"))
+	assert.Equal(t, []string{"[::1]:9000 [::1]:3000"}, getAllConfig("dev", "RemoteForward"))
+	assert.Equal(t, []string{"1080"}, getAllConfig("dev", "DynamicForward"))
+}
+
+func TestPromptForwardEditorPreservesExistingRulesAndSupportsRawPaste(t *testing.T) {
+	const original = "Host dev\n LocalForward :8080 localhost/80 # existing\n LocalForward /tmp/listen /tmp/target\n LocalForward %p localhost:81\n"
+	p, path := editorTestPrompt(t, original)
+	pressPrompt(p, "e")
+	pressPrompt(p, "f5")
+	pressPrompt(p, "enter")
+	f := p.editor.forward
+	require.NotNil(t, f)
+	assert.Equal(t, "*", f.rules[0].values[forwardBindHost], "an explicit wildcard differs from omitting the address")
+	assert.True(t, f.rules[1].raw)
+	assert.True(t, f.rules[2].raw, "the existing port token is never expanded by the editor")
+	pressPrompt(p, "ctrl+s")
+	pressPrompt(p, "ctrl+s")
+	require.Nil(t, p.editor)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(data))
+
+	pressPrompt(p, "e")
+	pressPrompt(p, "f5")
+	pressPrompt(p, "enter")
+	pressPrompt(p, "ctrl+d")
+	pressPrompt(p, "esc")
+	pressPrompt(p, "enter")
+	require.Len(t, p.editor.forward.rules, 3, "escaping the rule editor discards its changes")
+	pressPrompt(p, "ctrl+n")
+	pressPrompt(p, "ctrl+r")
+	p.Update(tea.PasteMsg{Content: "5000 localhost:50\r\n6000 /tmp/new-target"})
+	require.Len(t, p.editor.forward.rules, 5)
+	pressPrompt(p, "ctrl+s")
+	pressPrompt(p, "ctrl+s")
+	require.Nil(t, p.editor)
+	assert.Equal(t, []string{":8080 localhost/80", "/tmp/listen /tmp/target", "%p localhost:81",
+		"5000 localhost:50", "6000 /tmp/new-target"}, getAllConfig("dev", "LocalForward"))
+}
+
+func TestPromptForwardEditorFitsTerminalAndRetainsCaret(t *testing.T) {
+	p, _ := editorTestPrompt(t, "Host dev\n LocalForward 8080 localhost:80\n")
+	pressPrompt(p, "e")
+	pressPrompt(p, "f5")
+	pressPrompt(p, "enter")
+	f := p.editor.forward
+	require.NotNil(t, f)
+	for _, size := range [][2]int{{120, 30}, {80, 8}, {40, 12}, {20, 6}, {8, 4}, {1, 1}} {
+		p.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		for i := 0; i < f.fieldCount(); i++ {
+			f.selectRule(0, i)
+			view := p.View()
+			require.True(t, view.AltScreen)
+			lines := strings.Split(view.Content, "\n")
+			require.LessOrEqual(t, len(lines), size[1])
+			for _, line := range lines {
+				assert.Equal(t, size[0], ansi.StringWidth(line))
+			}
+			assert.Contains(t, ansi.Strip(view.Content), "▏")
+		}
+	}
 }

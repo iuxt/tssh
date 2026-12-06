@@ -112,7 +112,10 @@ func parseForwardCfg(param *sshParam, str string) (*forwardCfg, error) {
 	if err != nil {
 		return nil, fmt.Errorf("expand forwarding config [%s] failed: %v", str, err)
 	}
+	return parseForwardEndpoints(str, expandedStr)
+}
 
+func parseForwardEndpoints(str, expandedStr string) (*forwardCfg, error) {
 	tokens := strings.Fields(expandedStr)
 	if len(tokens) != 2 {
 		return nil, fmt.Errorf("invalid forwarding config: %s", str)
