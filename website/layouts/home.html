@@ -24,12 +24,12 @@
           <div class="shell-command"><span>❯</span> tssh<span class="cursor" aria-hidden="true"></span></div>
           <div class="tui-heading"><strong>● 我的主机</strong><span id="host-count">4 台主机</span></div>
           <label class="terminal-search"><span aria-hidden="true">⌕</span><input id="host-search" type="search" placeholder="试试搜索「生产」或「dev」" autocomplete="off" aria-label="搜索演示主机"><kbd>/</kbd></label>
-          <div class="tui-columns"><span>主机 / HOST</span><span>分组</span></div>
+          <div class="tui-columns">主机 / HOST</div>
           <div id="host-list" class="host-list" aria-label="演示主机列表">
-            <button class="host-row selected" type="button" data-name="web-production" data-tags="生产 上海" data-address="192.0.2.10" data-user="deploy" aria-pressed="true"><span class="host-name"><b>›</b> web-production</span><span class="host-tag">生产</span></button>
-            <button class="host-row" type="button" data-name="api-production" data-tags="生产 北京" data-address="192.0.2.20" data-user="deploy" aria-pressed="false"><span class="host-name"><b>›</b> api-production</span><span class="host-tag">生产</span></button>
-            <button class="host-row" type="button" data-name="dev-workspace" data-tags="开发 本地" data-address="192.0.2.30" data-user="developer" aria-pressed="false"><span class="host-name"><b>›</b> dev-workspace</span><span class="host-tag">开发</span></button>
-            <button class="host-row" type="button" data-name="homelab" data-tags="家庭 实验室" data-address="192.0.2.40" data-user="admin" aria-pressed="false"><span class="host-name"><b>›</b> homelab</span><span class="host-tag">家庭</span></button>
+            <button class="host-row selected" type="button" data-name="web-production" data-tags="生产 上海" data-address="192.0.2.10" data-user="deploy" aria-pressed="true"><span class="host-name"><b>›</b> web-production</span></button>
+            <button class="host-row" type="button" data-name="api-production" data-tags="生产 北京" data-address="192.0.2.20" data-user="deploy" aria-pressed="false"><span class="host-name"><b>›</b> api-production</span></button>
+            <button class="host-row" type="button" data-name="dev-workspace" data-tags="开发 本地" data-address="192.0.2.30" data-user="developer" aria-pressed="false"><span class="host-name"><b>›</b> dev-workspace</span></button>
+            <button class="host-row" type="button" data-name="homelab" data-tags="家庭 实验室" data-address="192.0.2.40" data-user="admin" aria-pressed="false"><span class="host-name"><b>›</b> homelab</span></button>
           </div>
           <p id="no-hosts" class="no-hosts" hidden>没有匹配的主机，换个关键词试试。</p>
           <div class="host-detail" aria-live="polite"><span>连接详情</span><code id="host-detail">deploy@192.0.2.10:22</code><span class="detail-key">IdentityFile</span><code>~/.ssh/id_ed25519</code></div>

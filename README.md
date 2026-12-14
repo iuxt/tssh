@@ -34,6 +34,7 @@ tssh 设计为 ssh 客户端的直接替代品，提供与 openssh 完全兼容�
 
 仓库根目录的 `VERSION` 是唯一版本源。运行 `./scripts/version.py get` 查看版本，运行 `./scripts/version.py check` 校验客户端和官网的版本副本。通过 `bump-patch`、`bump-minor` 或 `bump-major` 升级并同步版本。直接编辑 `VERSION` 后，运行 `./scripts/version.py sync` 同步。版本格式为 `major.minor.patch`，每段为 0 到 65534 的整数。
 
+- `./build.sh` 只构建 `tssh` 到 `~/OneDrive/bin/`。GitHub Actions 发布包仍包含 `tssh`、`trz` 和 `tsz`。
 - `./scripts/build.py` 构建 `tssh`、`trz`、`tsz` 和 `trzsz` 到 `dist/bin/`；`./scripts/build.py website` 构建官网到 `website/public/`。使用 `all` 构建两者，使用 `--output` 指定输出目录。
 - 根目录 `VERSION` 的变更推送到 `main` 后，GitHub Actions 会自动构建、创建 `v<版本>` 标签并发布到 GitHub Releases。也可以用 `./scripts/deploy.py` 手动推送发布标签，使用 `--dry-run` 预览。官网随 `main` 的相关变更由 GitHub Pages 部署。
 
@@ -53,7 +54,7 @@ tssh 设计为 ssh 客户端的直接替代品，提供与 openssh 完全兼容�
 
 - 如果配置了 `HideHost yes`，或者别名中含有 `*` 或 `?` 通配符时，则不会显示在登录界面中。
 
-- 登录界面默认使用简体中文，支持中文别名和分组标签搜索。宽屏并排显示主机列表与连接详情，空间足够时列表会显示分组标签。窄屏自动切换为紧凑列表，按 `v` 可查看选中主机的详情。
+- 登录界面默认使用简体中文，支持中文别名和分组标签搜索。宽屏并排显示主机列表与连接详情，列表显示主机名称和地址。窄屏自动切换为紧凑列表，按 `v` 可查看选中主机的详情。
 
 - 主机列表按配置顺序平铺，每台主机只显示一次；`GroupLabels` 标签用于搜索筛选。滚轮可浏览指针所在的列表、详情或帮助，也可在编辑表单中切换字段，在转发规则页中切换规则。鼠标点击不触发操作。
 

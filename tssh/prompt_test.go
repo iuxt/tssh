@@ -217,8 +217,10 @@ func TestPromptLabeledHostsStayFlat(t *testing.T) {
 	p := newSSHPrompt(promptTestHosts(), "")
 	p.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
 	plain := ansi.Strip(p.View().Content)
+	assert.NotContains(t, p.promptBody(60, p.pageSize())[1], "分组标签")
 	for _, host := range promptTestHosts() {
 		assert.Equal(t, 1, strings.Count(plain, host.Alias))
+		assert.NotContains(t, plain, host.GroupLabels)
 	}
 	assert.NotContains(t, plain, "[+]")
 	assert.NotContains(t, plain, "[-]")
@@ -279,11 +281,11 @@ func TestPromptEmptyAndHelpStates(t *testing.T) {
 func TestPromptHostColumnsStayAligned(t *testing.T) {
 	for _, width := range []int{38, 50, 70} {
 		for _, host := range promptTestHosts() {
-			row := promptHostColumns(host.Alias, host.Host, host.GroupLabels, width)
+			row := promptHostColumns(host.Alias, host.Host, width)
 			assert.Equal(t, width, ansi.StringWidth(row))
 			assert.Contains(t, row, host.Host)
-			if width >= 48 {
-				assert.Contains(t, row, host.GroupLabels)
+			if width >= 50 {
+				assert.Contains(t, row, host.Alias)
 			}
 		}
 	}

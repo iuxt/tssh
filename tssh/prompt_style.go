@@ -100,23 +100,14 @@ func promptTextTail(value string, width int) string {
 	return tail
 }
 
-func promptHostColumns(name, address, groups string, width int) string {
+func promptHostColumns(name, address string, width int) string {
 	if width < 30 {
 		return fitPromptText(truncatePromptMiddle(name, width), width)
 	}
-	groupWidth := 0
-	if width >= 48 {
-		groupWidth = width / 5
-		width -= groupWidth + 2
-	}
 	addressWidth := max(16, (width-2)*2/5)
 	nameWidth := width - addressWidth - 2
-	groupColumn := ""
-	if groupWidth > 0 {
-		groupColumn = "  " + fitPromptText(groups, groupWidth)
-	}
 	return fitPromptText(truncatePromptMiddle(name, nameWidth), nameWidth) + "  " +
-		fitPromptText(truncatePromptMiddle(address, addressWidth), addressWidth) + groupColumn
+		fitPromptText(truncatePromptMiddle(address, addressWidth), addressWidth)
 }
 
 func promptDetails(entries []promptConfigEntry, width int) []string {
@@ -297,7 +288,7 @@ func (p *sshPrompt) promptHostRow(index, width int) string {
 		return ""
 	}
 	host := p.visible[index]
-	columns := promptHostColumns(host.Alias, host.Host, host.GroupLabels, width-3)
+	columns := promptHostColumns(host.Alias, host.Host, width-3)
 	if index != p.cursor {
 		return "   " + columns
 	}
@@ -369,7 +360,7 @@ func (p *sshPrompt) promptBody(width, rows int) []string {
 			page = fmt.Sprintf("%d / %d 页", p.cursor/rows+1, (len(p.visible)+rows-1)/rows)
 		}
 		listTitle = promptPanelTitle("主机列表", page, left, !p.detailFocus)
-		listHeading = promptColor(promptMuted, "   "+promptHostColumns("主机名称", "地址", "分组标签", left-3))
+		listHeading = promptColor(promptMuted, "   "+promptHostColumns("主机名称", "地址", left-3))
 	}
 	var details []string
 	detailStart := 0

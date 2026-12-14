@@ -8,12 +8,15 @@ import subprocess
 from version import ROOT, check_version
 
 
-def build_binaries(output):
+def build_binaries(output, *, tssh_only=False):
     goos = subprocess.check_output(["go", "env", "GOOS"], cwd=ROOT, text=True).strip()
     suffix = ".exe" if goos == "windows" else ""
     output.mkdir(parents=True, exist_ok=True)
 
     subprocess.run(["go", "build", "-o", str(output / f"tssh{suffix}"), "."], cwd=ROOT, check=True)
+    if tssh_only:
+        return
+
     transfer_module = ROOT / "third_party/trzsz-go"
     for name in ("trz", "tsz", "trzsz"):
         subprocess.run(
@@ -33,7 +36,7 @@ def build_website(output, base_url):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", nargs="?", default="binaries", choices=("binaries", "website", "all"))
+    parser.add_argument("target", nargs="?", default="binaries", choices=("tssh", "binaries", "website", "all"))
     parser.add_argument("--output", type=Path, help="Output directory (for all, uses bin/ and website/ inside it)")
     parser.add_argument("--base-url", help="Override the site base URL")
     args = parser.parse_args()
@@ -41,9 +44,9 @@ def main():
 
     try:
         check_version()
-        if args.target in ("binaries", "all"):
+        if args.target in ("tssh", "binaries", "all"):
             binaries = output / "bin" if output and args.target == "all" else output
-            build_binaries(binaries or ROOT / "dist/bin")
+            build_binaries(binaries or ROOT / "dist/bin", tssh_only=args.target == "tssh")
         if args.target in ("website", "all"):
             website = output / "website" if output and args.target == "all" else output
             build_website(website or ROOT / "website/public", args.base_url)

@@ -62,15 +62,14 @@ button{color:inherit}
 .terminal-search input{min-width:0;flex:1;border:0;background:transparent;color:#d5e3cd;font-size:10px;font-family:inherit;outline-offset:0}
 .terminal-search input::placeholder{color:#84937f}
 .terminal-search kbd{font-size:10px;padding-inline:3px;color:#86977f}
-.tui-columns{display:flex;justify-content:space-between;padding:17px 12px 8px;font-size:8px;letter-spacing:.8px;color:#758371}
+.tui-columns{padding:17px 12px 8px;font-size:8px;letter-spacing:.8px;color:#758371}
 .host-list{min-height:144px}
-.host-row{border:0;width:100%;background:none;display:flex;align-items:center;justify-content:space-between;min-height:36px;padding:0 12px;font:11px var(--mono);color:#acb8aa;border-radius:3px;text-align:left}
+.host-row{border:0;width:100%;background:none;display:flex;align-items:center;min-height:36px;padding:0 12px;font:11px var(--mono);color:#acb8aa;border-radius:3px;text-align:left}
 .host-name{white-space:nowrap}
 .host-name b{display:inline-block;margin-right:8px;visibility:hidden}
 .host-row.selected{background:#3a5136;color:#d5e5c7}
 .host-row.selected .host-name b{visibility:visible;color:#bcda9d}
 .host-row:hover{background:#344530}
-.host-tag{font-size:9px;color:#9db28e;border:1px solid #51604a;border-radius:3px;padding:2px 6px;margin-left:8px}
 .host-detail{display:grid;grid-template-columns:100px 1fr;gap:7px;font-size:9px;border-top:1px solid #3c493a;padding:16px 9px;margin-top:12px;color:#899980}
 .host-detail code{color:#c2cdbb;font-family:inherit}
 .detail-key{color:#758b70}
