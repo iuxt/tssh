@@ -473,12 +473,14 @@ func decodeSecret(secret string) (string, error) {
 // Do not include authentication command arguments, output or errors in logs.
 // Even a start error can contain the full executable name.
 func runSecretCommand(argv []string) string {
-	out, err := exec.Command(argv[0], argv[1:]...).Output()
-	if err != nil {
+	var out strings.Builder
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdout = &out
+	if startLoginCommand(cmd) != nil || cmd.Wait() != nil {
 		warning("authentication command failed")
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(out.String())
 }
 
 func execSecretCommand(param *sshParam, command string) string {

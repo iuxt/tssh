@@ -245,6 +245,7 @@ func appendSignerCerts(param *sshParam, path string, signer sshSigner, certFiles
 }
 
 func readSecret(prompt string) (secret []byte, err error) {
+	takeSessionTerminal()
 	_, _ = os.Stderr.WriteString(prompt)
 	defer func() { _, _ = os.Stderr.WriteString("\r\n") }()
 

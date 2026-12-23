@@ -86,6 +86,7 @@ func addHostKey(args *sshArgs, path, host string, key ssh.PublicKey, ask, loginC
 
 	// writing only during the login process with the user's permission
 	if ask {
+		takeSessionTerminal()
 		fingerprint := ssh.FingerprintSHA256(key)
 		fmt.Fprintf(os.Stderr, "The authenticity of host '%s' can't be established.\r\n"+
 			"%s key fingerprint is %s.\r\n", host, shortKeyType(key.Type()), fingerprint)
@@ -323,6 +324,7 @@ func getHostKeyCallback(param *sshParam) (ssh.HostKeyCallback, []string, error) 
 		}
 		strictHostKeyChecking := strings.ToLower(getOptionConfig(param.args, "StrictHostKeyChecking"))
 		if knownhosts.IsHostKeyChanged(err) {
+			takeSessionTerminal()
 			path := primaryPath
 			if path == "" {
 				path = "~/.ssh/known_hosts"

@@ -348,3 +348,27 @@ func splitCommandLine(command string) ([]string, error) {
 
 func suspendProcess(bool) {
 }
+
+func startWithSessionPipes(cmd *exec.Cmd, report, ready *os.File) error {
+	handles := []syscall.Handle{syscall.Handle(report.Fd()), syscall.Handle(ready.Fd())}
+	for _, h := range handles {
+		if err := syscall.SetHandleInformation(h, syscall.HANDLE_FLAG_INHERIT, syscall.HANDLE_FLAG_INHERIT); err != nil {
+			return err
+		}
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: handles}
+	cmd.Env = append(cmd.Environ(), fmt.Sprintf("TSSH_SESSION_PIPES=%d,%d", handles[0], handles[1]))
+	return cmd.Start()
+}
+
+func openSessionPipes() (*sessionTerminal, error) {
+	var report, ready uintptr
+	_, err := fmt.Sscanf(os.Getenv("TSSH_SESSION_PIPES"), "%d,%d", &report, &ready)
+	_ = os.Unsetenv("TSSH_SESSION_PIPES")
+	if err != nil {
+		return nil, err
+	}
+	syscall.CloseOnExec(syscall.Handle(report))
+	syscall.CloseOnExec(syscall.Handle(ready))
+	return newSessionTerminal(os.NewFile(report, "report"), os.NewFile(ready, "ready")), nil
+}

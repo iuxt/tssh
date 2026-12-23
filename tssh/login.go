@@ -28,7 +28,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"os/exec"
 	"os/user"
 	"slices"
@@ -393,7 +392,7 @@ func execProxyCommand(param *sshParam) (net.Conn, string, error) {
 	if err != nil {
 		return nil, command, err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := startLoginCommand(cmd); err != nil {
 		return nil, command, err
 	}
 
@@ -550,8 +549,7 @@ func getClientConfig(param *sshParam) (*ssh.ClientConfig, error) {
 		HostKeyCallback:   hostKeyCallback,
 		HostKeyAlgorithms: hostKeyAlgorithms,
 		BannerCallback: func(banner string) error {
-			_, err := os.Stderr.WriteString(strings.ReplaceAll(banner, "\n", "\r\n"))
-			return err
+			return loginOutput(strings.ReplaceAll(banner, "\n", "\r\n"))
 		},
 	}, nil
 }
@@ -784,6 +782,10 @@ func sshConnect(args *sshArgs) (*sshConnection, error) {
 	param, err := getSshParam(args, false)
 	if err != nil {
 		return nil, err
+	}
+
+	if childTerminal != nil {
+		childTerminal.target(param)
 	}
 
 	// init log level

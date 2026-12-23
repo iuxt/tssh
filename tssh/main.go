@@ -148,16 +148,16 @@ const sessionProcessArg = "--tssh-session-process"
 
 // Run the session in a separate process so even a blocked SSH stdin reader or
 // a forced session exit releases the terminal before the host prompt resumes.
-func runSessionProcess(argv []string, selectedDest string) (code int, interrupted bool, err error) {
-	cmd := exec.Command(getExePath(os.Args[0]), append([]string{sessionProcessArg, selectedDest}, argv...)...)
+func sessionCommand(argv []string, mode, selectedDest string) *exec.Cmd {
+	cmd := exec.Command(getExePath(os.Args[0]), append([]string{mode, selectedDest}, argv...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd
+}
 
+func waitSessionProcess(cmd *exec.Cmd) (code int, interrupted bool, err error) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGHUP, os.Interrupt)
 	defer signal.Stop(signals)
-	if err := cmd.Start(); err != nil {
-		return kExitCodeLoginFailed, false, fmt.Errorf("start SSH process failed: %w", err)
-	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	for {
@@ -215,7 +215,16 @@ func promptAfterDirectSession(args sshArgs) bool {
 // TrzMain is the main function of tssh program.
 func TsshMain(argv []string) int {
 	var selectedDest string
-	sessionProcess := len(argv) >= 2 && argv[0] == sessionProcessArg
+	fromPrompt := len(argv) >= 2 && argv[0] == promptSessionArg
+	if fromPrompt {
+		t, err := openSessionPipes()
+		if err != nil {
+			return kExitCodeLoginFailed
+		}
+		childTerminal = t
+		defer t.report.Close()
+	}
+	sessionProcess := fromPrompt || len(argv) >= 2 && argv[0] == sessionProcessArg
 	if sessionProcess {
 		selectedDest, argv = argv[1], argv[2:]
 	}
@@ -257,7 +266,11 @@ func TsshMain(argv []string) int {
 	// print message after stdin reset
 	defer func() {
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%v\r\n", err)
+			if fromPrompt && !childTerminal.loggedIn {
+				childTerminal.send(sessionEvent{Failure: err.Error()})
+			} else {
+				fmt.Fprintf(os.Stderr, "%v\r\n", err)
+			}
 		}
 	}()
 
@@ -267,7 +280,7 @@ func TsshMain(argv []string) int {
 	}
 
 	// setup virtual terminal on Windows
-	if isTerminal {
+	if isTerminal && !fromPrompt {
 		if err = setupVirtualTerminal(); err != nil {
 			return kExitCodeSetupWinVT
 		}
@@ -310,13 +323,22 @@ func TsshMain(argv []string) int {
 			code, err = runSSH(&args, args.Destination)
 			return code
 		}
-		code, _, err = runSessionProcess(argv, "")
+		cmd := sessionCommand(argv, sessionProcessArg, "")
+		if err = cmd.Start(); err != nil {
+			return kExitCodeLoginFailed
+		}
+		code, _, err = waitSessionProcess(cmd)
 		if err != nil || (code != 0 && code != kExitCodeForceExit) {
 			return code
 		}
 		prompt = newHostPrompt("")
 	}
 
+	if !args.Background {
+		prompt.startSession = func(alias string) (*promptSession, error) {
+			return startPromptSession(sessionCommand(argv, promptSessionArg, alias))
+		}
+	}
 	for {
 		var dest string
 		var quit bool
@@ -334,12 +356,16 @@ func TsshMain(argv []string) int {
 			return code
 		}
 		var interrupted bool
-		code, interrupted, err = runSessionProcess(argv, dest)
+		var failure string
+		code, interrupted, failure, err = prompt.connection.session.resume()
+		prompt.connection = nil
 		if err != nil || interrupted {
 			return code
 		}
 		prompt.notice = ""
-		if code != 0 {
+		if failure != "" {
+			prompt.connection = &connectionDialog{failure: failure}
+		} else if code != 0 {
 			prompt.notice = fmt.Sprintf("%s 连接已结束（退出码 %d）", dest, code)
 		}
 	}
@@ -355,6 +381,12 @@ func sshStart(args *sshArgs) (int, error) {
 		cleanupOnClose()
 		sshConn.Close()
 	}()
+
+	takeSessionTerminal()
+	if childTerminal != nil {
+		childTerminal.loggedIn = true
+		_ = childTerminal.report.Close()
+	}
 
 	// execute local command if necessary
 	execLocalCommand(sshConn.param)

@@ -60,6 +60,8 @@ type sshPrompt struct {
 	keywords, query       string
 	search, showShortcuts bool
 	selected              *sshHost
+	startSession          func(string) (*promptSession, error)
+	connection            *connectionDialog
 	quit                  bool
 	editor                *hostConfigEditor
 	deleteDialog          *hostDeleteDialog
@@ -178,6 +180,9 @@ func (p *sshPrompt) appendQuery(text string) {
 }
 
 func (p *sshPrompt) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if p.connection != nil {
+		return p.updateConnection(msg)
+	}
 	if p.deleteDialog != nil {
 		return p.updateDeleteDialog(msg)
 	}
@@ -263,8 +268,7 @@ func (p *sshPrompt) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.keywords = strings.TrimSpace(p.keywords + " " + p.query)
 				p.query, p.search = "", false
 			} else {
-				p.selected = p.currentHost()
-				return p, tea.Quit
+				return p.connect()
 			}
 		default:
 			if p.search {
@@ -328,14 +332,17 @@ func (prompt *sshPrompt) chooseAlias() (string, bool, error) {
 	opts, cancelReader := newTeaOptions(nil)
 	defer cancelReader()
 	program := tea.NewProgram(prompt, append(opts, tea.WithOutput(os.Stderr))...)
-	if _, err := program.Run(); err != nil {
+	_, err := program.Run()
+	if prompt.connection != nil && (err != nil || !prompt.connection.handoff) {
+		prompt.cancelConnection()
+	}
+	if err != nil {
 		return "", false, fmt.Errorf("打开主机选择界面失败：%w", err)
 	}
 	if prompt.quit || prompt.selected == nil {
 		return "", true, nil
 	}
-	fmt.Fprintf(os.Stderr, "%s 正在连接 %s…\r\n", promptSelectedIcon, prompt.selected.Alias)
-	prompt.detailFocus = false
+
 	return prompt.selected.Alias, false, nil
 }
 

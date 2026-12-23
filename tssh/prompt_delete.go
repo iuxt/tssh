@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/trzsz/ssh_config"
 )
 
@@ -237,14 +236,5 @@ func (p *sshPrompt) deleteDialogView(background string) string {
 			panel = append(panel, fitPromptText(row, width))
 		}
 	}
-	lines := strings.Split(background, "\n")
-	for len(lines) < height {
-		lines = append(lines, strings.Repeat(" ", width))
-	}
-	top, left := (height-len(panel))/2, (width-panelWidth)/2
-	for i, row := range panel {
-		line := fitPromptText(lines[top+i], width)
-		lines[top+i] = ansi.Cut(line, 0, left) + row + ansi.Cut(line, left+panelWidth, width)
-	}
-	return strings.Join(lines[:height], "\n")
+	return promptOverlay(background, panel, width, height, panelWidth)
 }

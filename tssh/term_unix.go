@@ -152,3 +152,14 @@ func suspendProcess(sessionProcess bool) {
 func injectConsoleSpace() error {
 	return nil
 }
+
+func startWithSessionPipes(cmd *exec.Cmd, report, ready *os.File) error {
+	cmd.ExtraFiles = []*os.File{report, ready}
+	return cmd.Start()
+}
+
+func openSessionPipes() (*sessionTerminal, error) {
+	unix.CloseOnExec(3)
+	unix.CloseOnExec(4)
+	return newSessionTerminal(os.NewFile(3, "report"), os.NewFile(4, "ready")), nil
+}

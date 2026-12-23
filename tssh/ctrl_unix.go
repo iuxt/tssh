@@ -152,6 +152,7 @@ func (c *controlMaster) checkExit() <-chan struct{} {
 }
 
 func (c *controlMaster) start(param *sshParam) error {
+	takeSessionTerminal()
 	var err error
 	c.cmd = exec.Command(c.path, c.args...)
 	expectCount := getExpectCount(param.args, "Ctrl")

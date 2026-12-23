@@ -279,6 +279,7 @@ func (p *sshPrompt) detailLines() []string {
 func promptHelp(width int) []string {
 	entries := []string{
 		"确认连接  ↑↓ 选择主机，Enter 连接（搜索时先锁定关键词，再按一次连接）",
+		"取消连接  等待连接时按 Esc 返回列表",
 		"搜索主机  / 开始搜索；匹配别名、地址和分组标签，空格分隔多个关键词",
 		"锁定筛选  Enter 锁定关键词；再按 / 可继续添加条件",
 		"取消输入  Esc 或 / 取消当前输入，保留已锁定的筛选条件",
@@ -608,7 +609,7 @@ func (p *sshPrompt) promptActions(width, secondaryWidth int) (string, string) {
 }
 
 func (p *sshPrompt) View() tea.View {
-	if p.quit || p.selected != nil {
+	if p.quit || (p.selected != nil && p.connection == nil) {
 		return tea.NewView("")
 	}
 	if p.editor != nil {
@@ -661,11 +662,33 @@ func (p *sshPrompt) View() tea.View {
 		lines[i] = promptSurfaceLine(lines[i], width, height >= promptChromeRows+1 && i == height-1)
 	}
 	content := strings.Join(lines, "\n")
-	if p.deleteDialog != nil {
+	if p.connection != nil {
+		content = p.connectionView(content, width, height)
+	} else if p.deleteDialog != nil {
 		content = p.deleteDialogView(content)
 	}
 	view := tea.NewView(content)
 	view.AltScreen = true
 	view.MouseMode = promptMouseMode()
 	return view
+}
+
+func promptOverlay(background string, panel []string, width, height, panelWidth int) string {
+	lines := strings.Split(background, "\n")
+	for len(lines) < height {
+		lines = append(lines, strings.Repeat(" ", width))
+	}
+	top, left := (height-len(panel))/2, (width-panelWidth)/2
+	for i, row := range panel {
+		line := fitPromptText(lines[top+i], width)
+		before := fitPromptText(ansi.Cut(line, 0, left), left)
+		right := width - left - panelWidth
+		after := ansi.Cut(line, width-right, width)
+		// A wide glyph straddling the right edge belongs to neither side.
+		if ansi.StringWidth(after) > right {
+			after = ansi.Cut(line, width-right+1, width)
+		}
+		lines[top+i] = before + row + strings.Repeat(" ", max(0, right-ansi.StringWidth(after))) + after
+	}
+	return strings.Join(lines[:height], "\n")
 }

@@ -290,6 +290,7 @@ func debug(format string, a ...any) {
 		return
 	}
 
+	takeSessionTerminal()
 	msg := fmt.Sprintf(format, a...)
 	buf := fmt.Appendf(nil, "\r\033[0;36mdebug:\033[0m %s\033[K\r\n", msg)
 
@@ -330,7 +331,7 @@ func warning(format string, a ...any) {
 
 	terminalWidth := int(currentTerminalWidth.Load())
 	if terminalWidth <= 0 {
-		fmt.Fprintf(os.Stderr, "\r\033[0;33m%s\033[0m\033[K\r\n", msg)
+		_ = loginOutput(fmt.Sprintf("\r\033[0;33m%s\033[0m\033[K\r\n", msg))
 		return
 	}
 

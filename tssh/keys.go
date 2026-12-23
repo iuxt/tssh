@@ -110,6 +110,7 @@ func (s *skSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, error) {
 }
 
 func (s *skSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*ssh.Signature, error) {
+	takeSessionTerminal()
 	logLevel := uint32(2) // SYSLOG_LEVEL_ERROR = 2
 	if enableDebugLogging {
 		logLevel = uint32(7) // SYSLOG_LEVEL_DEBUG3 = 7
