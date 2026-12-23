@@ -975,28 +975,33 @@ func (t *trzszTransfer) sendFiles(sourceFiles []*sourceFile, progress progressCa
 			continue
 		}
 
-		defer func() { _ = file.Close() }()
-
-		if err := t.sendFileSize(file.getSize(), progress); err != nil {
-			return nil, err
-		}
-
-		var digest []byte
-		if t.transferConfig.Protocol >= kProtocolVersion2 {
-			digest, err = t.sendFileDataV2(file, progress)
-		} else {
-			digest, err = t.sendFileData(file, progress)
-		}
-		if err != nil {
-			return nil, err
-		}
-
-		if err := t.sendFileMD5(digest, progress); err != nil {
+		if err := t.sendFileContents(file, progress); err != nil {
 			return nil, err
 		}
 	}
 
 	return remoteNames, nil
+}
+
+func (t *trzszTransfer) sendFileContents(file fileReader, progress progressCallback) error {
+	defer func() { _ = file.Close() }()
+
+	if err := t.sendFileSize(file.getSize(), progress); err != nil {
+		return err
+	}
+
+	var digest []byte
+	var err error
+	if t.transferConfig.Protocol >= kProtocolVersion2 {
+		digest, err = t.sendFileDataV2(file, progress)
+	} else {
+		digest, err = t.sendFileData(file, progress)
+	}
+	if err != nil {
+		return err
+	}
+
+	return t.sendFileMD5(digest, progress)
 }
 
 func (t *trzszTransfer) recvFileNum(progress progressCallback) (int64, error) {

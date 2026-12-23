@@ -229,7 +229,7 @@ func parseForwardArg(str string) (*forwardCfg, error) {
 }
 
 func isGatewayPorts(args *sshArgs) bool {
-	return args.Gateway || strings.ToLower(getConfig(args.Destination, "GatewayPorts")) == "yes"
+	return args.Gateway || strings.EqualFold(getOptionConfig(args, "GatewayPorts"), "yes")
 }
 
 func isClosedError(err error) bool {

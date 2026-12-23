@@ -123,6 +123,23 @@ func TestHostKeyAcceptanceIsPerLogin(t *testing.T) {
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Contains(t, string(content), "new-host")
+
+	// A rekey must reuse this connection's decision, but a new login using
+	// a different known_hosts file must still populate that file.
+	newLogin.loginComplete.Store(true)
+	require.NoError(t, callback("new-host:22", remote, key))
+	otherPath := filepath.Join(t.TempDir(), "known_hosts")
+	otherArgs := &sshArgs{Destination: "new-host", Option: sshOption{options: map[string][]string{
+		"userknownhostsfile":    {otherPath},
+		"globalknownhostsfile":  {"none"},
+		"stricthostkeychecking": {"accept-new"},
+	}}}
+	other, _, err := getHostKeyCallback(&sshParam{args: otherArgs, addr: "new-host:22"})
+	require.NoError(t, err)
+	require.NoError(t, other("new-host:22", remote, key))
+	otherContent, err := os.ReadFile(otherPath)
+	require.NoError(t, err)
+	require.Equal(t, content, otherContent)
 }
 
 func withHostKeyInput(t *testing.T, input string) {

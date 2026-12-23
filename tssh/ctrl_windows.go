@@ -30,13 +30,13 @@ import (
 
 const kOpenSSH = "ssh.exe"
 
-func connectViaControl(param *sshParam) SshClient {
+func connectViaControl(param *sshParam) *sshClientWrapper {
 	ctrlMaster := getOptionConfig(param.args, "ControlMaster")
 	ctrlPath := getOptionConfig(param.args, "ControlPath")
 
 	switch strings.ToLower(ctrlMaster) {
 	case "auto", "yes", "ask", "autoask", "true":
-		warning("ControlMaster is not supported on Windows")
+		param.args.warning("ControlMaster is not supported on Windows")
 	}
 
 	switch strings.ToLower(ctrlPath) {
@@ -44,6 +44,6 @@ func connectViaControl(param *sshParam) SshClient {
 		return nil
 	}
 
-	warning("ControlPath is not supported on Windows")
+	param.args.warning("ControlPath is not supported on Windows")
 	return nil
 }

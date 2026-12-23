@@ -42,10 +42,10 @@ func getAgentAddr(param *sshParam) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("expand IdentityAgent [%s] failed: %v", addr, err)
 		}
-		return resolveHomeDir(expandedAddr), nil
+		return param.args.settings().resolveHomeDir(expandedAddr), nil
 	}
 	if addr := os.Getenv("SSH_AUTH_SOCK"); addr != "" {
-		return resolveHomeDir(addr), nil
+		return param.args.settings().resolveHomeDir(addr), nil
 	}
 	return getDefaultAgentAddr()
 }
@@ -53,22 +53,27 @@ func getAgentAddr(param *sshParam) (string, error) {
 func getAgentClient(param *sshParam) agent.ExtendedAgent {
 	addr, err := getAgentAddr(param)
 	if err != nil {
-		warning("get agent addr failed: %v", err)
+		param.args.warning("get agent addr failed: %v", err)
 		return nil
 	}
 	if addr == "" {
-		debug("ssh agent address is not set")
+		param.args.debug("ssh agent address is not set")
 		return nil
 	}
 
 	conn, err := dialAgent(addr)
 	if err != nil {
-		debug("dial ssh agent [%s] failed: %v", addr, err)
+		param.args.debug("dial ssh agent [%s] failed: %v", addr, err)
 		return nil
 	}
 
-	debug("new ssh agent client [%s] success", addr)
-	addAfterLoginFunc(func() { _ = conn.Close() })
+	param.args.debug("new ssh agent client [%s] success", addr)
+	closeAgent := func() { _ = conn.Close() }
+	if r := param.args.library; r != nil {
+		r.afterLogin = append(r.afterLogin, closeAgent)
+	} else {
+		addAfterLoginFunc(closeAgent)
+	}
 	return agent.NewClient(conn)
 }
 

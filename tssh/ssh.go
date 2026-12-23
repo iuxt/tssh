@@ -50,7 +50,8 @@ const (
 // subprocesses, TCP port/streamlocal forwarding and tunneled dialing.
 type SshClient interface {
 
-	// Wait blocks until the connection has shut down.
+	// Wait blocks until the connection has shut down. A keepalive timeout
+	// returns an error matching os.ErrDeadlineExceeded.
 	Wait() error
 
 	// Close closes the underlying network connection.
@@ -178,6 +179,45 @@ type SshArgs struct {
 	Debug bool
 }
 
+// Each library login owns its configuration and its entire jump chain.
+// Registration finishes before the client is published to the caller.
+type loginResources struct {
+	config     *tsshConfig
+	afterLogin []func()
+	onClose    []func()
+}
+
+func runCleanup(funcs []func()) {
+	for i := len(funcs) - 1; i >= 0; i-- {
+		funcs[i]()
+	}
+}
+
+// Library log levels are scoped to the connection, independent of the CLI.
+func (args *sshArgs) debug(format string, values ...any) {
+	if args.library == nil {
+		debug(format, values...)
+	} else if args.Debug {
+		fmt.Fprintf(os.Stderr, "debug: "+format+"\n", values...)
+	}
+}
+
+func (args *sshArgs) warning(format string, values ...any) {
+	if args.library == nil {
+		warning(format, values...)
+	} else if !args.quiet {
+		fmt.Fprintf(os.Stderr, "Warning: "+format+"\n", values...)
+	}
+}
+
+func (args *sshArgs) onDisconnect(f func()) {
+	if r := args.library; r != nil {
+		r.onClose = append(r.onClose, f)
+	} else {
+		addOnExitFunc(f)
+	}
+}
+
 // SshLogin logs in to the remote server and creates a Client.
 func SshLogin(args *SshArgs) (SshClient, error) {
 	options := make(map[string][]string)
@@ -186,19 +226,22 @@ func SshLogin(args *SshArgs) (SshClient, error) {
 		if _, ok := options[name]; ok {
 			return nil, fmt.Errorf("option %s is repeated", name)
 		}
-		options[name] = values
+		options[name] = append([]string(nil), values...)
 	}
-	if err := initUserConfig(args.ConfigFile); err != nil {
+	cfg, err := newUserConfig(args.ConfigFile)
+	if err != nil {
 		return nil, err
 	}
+	r := &loginResources{config: cfg}
 	sshConn, err := sshConnect(&sshArgs{
+		library:     r,
 		NoCommand:   true,
 		Destination: args.Destination,
 		IPv4Only:    args.IPv4Only,
 		IPv6Only:    args.IPv6Only,
 		Port:        args.Port,
 		LoginName:   args.LoginName,
-		Identity:    multiStr{args.Identity},
+		Identity:    multiStr{append([]string(nil), args.Identity...)},
 		CipherSpec:  args.CipherSpec,
 		ConfigFile:  args.ConfigFile,
 		ProxyJump:   args.ProxyJump,
@@ -206,6 +249,7 @@ func SshLogin(args *SshArgs) (SshClient, error) {
 		Debug:       args.Debug,
 	})
 	if err != nil {
+		runCleanup(r.onClose)
 		return nil, err
 	}
 	return sshConn.client, nil
@@ -382,14 +426,40 @@ func (s *sshSessionWrapper) GetExitCode() int {
 }
 
 type sshClientWrapper struct {
-	client *ssh.Client
+	client   *ssh.Client
+	done     chan struct{}
+	stopOnce sync.Once
+	onClose  func()
+	timedOut atomic.Bool
+}
+
+func (c *sshClientWrapper) stop(timeout bool) {
+	c.stopOnce.Do(func() {
+		c.timedOut.Store(timeout)
+		close(c.done)
+	})
+}
+
+func (c *sshClientWrapper) cleanup() {
+	if c.onClose != nil {
+		c.onClose()
+	}
 }
 
 func (c *sshClientWrapper) Wait() error {
-	return c.client.Wait()
+	err := c.client.Wait()
+	c.stop(false)
+	c.cleanup()
+	if c.timedOut.Load() {
+		return fmt.Errorf("SSH keepalive: %w", os.ErrDeadlineExceeded)
+	}
+	return err
 }
 
 func (c *sshClientWrapper) Close() error {
+	c.stop(false)
+	// Close the target before tearing down the transports it depends on.
+	defer c.cleanup()
 	_, err := doWithTimeout(func() (int, error) { return 0, c.client.Close() }, 300*time.Millisecond)
 	return err
 }
@@ -428,7 +498,7 @@ func (c *sshClientWrapper) SendRequest(name string, wantReply bool, payload []by
 	return c.client.SendRequest(name, wantReply, payload)
 }
 
-func sshNewClient(c ssh.Conn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request) SshClient {
+func sshNewClient(c ssh.Conn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request) *sshClientWrapper {
 	client := ssh.NewClient(c, chans, reqs)
-	return &sshClientWrapper{client}
+	return &sshClientWrapper{client: client, done: make(chan struct{})}
 }

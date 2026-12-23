@@ -45,7 +45,7 @@ type hostEditorField struct {
 
 var hostEditorFields = []hostEditorField{
 	{key: "Host", label: "主机别名", group: "基本连接", hint: "必填，支持中文；不能包含空格或通配符"},
-	{key: "HostName", label: "主机地址", group: "基本连接", hint: "IP 或域名；留空使用别名"},
+	{key: "HostName", label: "主机地址", group: "基本连接", hint: "填写 IP 地址或域名，端口单独设置。"},
 	{key: "User", label: "登录用户", group: "基本连接", hint: "例如 root、ubuntu；留空继承配置或使用本地用户"},
 	{key: "Port", label: "SSH 端口", group: "基本连接", hint: "1–65535；默认 22"},
 	{key: "GroupLabels", label: "分组标签", group: "基本连接", hint: "以空格分隔，例如 生产 华东"},
@@ -70,7 +70,7 @@ var hostEditorFields = []hostEditorField{
 	{key: "TerminalKeepAliveInterval", label: "字符保活间隔", group: "连接行为", hint: "正整数，单位秒；默认 60；键盘输入后重新计时"},
 	{key: "TerminalKeepAliveChars", label: "保活发送字符", group: "连接行为", hint: `默认 \x20（空格）；可用 \x20\b（空格后退格）；相当于实际键盘输入`},
 	{key: "StrictHostKeyChecking", label: "主机密钥检查", group: "连接行为", hint: "yes / ask / accept-new / no", choices: []string{"yes", "ask", "accept-new", "no"}},
-	{key: "Compression", label: "启用压缩", group: "连接行为", hint: "yes / no", choices: []string{"yes", "no"}},
+	{key: "Compression", label: "OpenSSH 压缩", group: "连接行为", hint: "仅 OpenSSH 主连接支持，原生连接不支持压缩", choices: []string{"yes", "no"}},
 	{key: "RequestTTY", label: "终端分配", group: "连接行为", hint: "auto / yes / no / force", choices: []string{"auto", "yes", "no", "force"}},
 	{key: "RemoteCommand", label: "登录后命令", group: "连接行为", hint: "例如 tmux attach；按需配置 RequestTTY force"},
 	{key: "EnableTrzsz", label: "trzsz 传输", group: "扩展功能", hint: "yes / no；默认 yes", choices: []string{"yes", "no"}},
@@ -474,7 +474,7 @@ func (p *sshPrompt) saveEditor() {
 		e.err = "保存失败：" + err.Error()
 		return
 	}
-	refreshed := &tsshConfig{configPath: p.config.configPath, exConfigPath: p.config.exConfigPath}
+	refreshed := &tsshConfig{home: p.config.home, configPath: p.config.configPath, exConfigPath: p.config.exConfigPath}
 	// Connection helpers read the global configuration, so reload it along with
 	// the prompt's host list and detail cache after a successful write.
 	userConfig = refreshed
@@ -508,6 +508,9 @@ func (e *hostConfigEditor) displayValue(index, width int) string {
 	}
 	if value == "" {
 		value = "（未设置）"
+		if field.key == "HostName" {
+			value = "（留空使用别名）"
+		}
 		if field.key == "Password" && !e.passwordChanged && e.block >= 0 {
 			block := e.document.blocks[e.block]
 			if len(block.values["password"]) > 0 || len(block.values["encpassword"]) > 0 {
@@ -543,104 +546,136 @@ func renderEditorText(value, placeholder string, caret int, focused bool, width 
 	return fitPromptText(ansi.Truncate(before+"▏"+after, width, ""), width)
 }
 
-type editorFormRow struct {
-	text, group string
-	field       int // -1 for headings and blank rows
+const (
+	editorRowsTop    = 3
+	editorFooterRows = 5 // bottom border, feedback, shortcuts
+)
+
+func editorSidebar(width int) int {
+	if width < 72 {
+		return 0
+	}
+	return min(30, width*23/100)
 }
 
-func (e *hostConfigEditor) formLayout(width, height int) []editorFormRow {
-	labelWidth, keyWidth := 0, 0
-	for _, field := range hostEditorFields {
-		labelWidth = max(labelWidth, ansi.StringWidth(field.label))
-		if width >= 90 {
-			keyWidth = max(keyWidth, ansi.StringWidth(field.key))
-		}
-	}
-	valueWidth := width - 2 - labelWidth - 3
-	if keyWidth > 0 {
-		valueWidth -= keyWidth + 2
-	}
-	var all []editorFormRow
-	group, focusRow := "", 0
-	groupHeading := func(group string) string {
-		text := " " + group + " "
-		return promptColor(promptAccent, text+strings.Repeat("─", max(0, width-ansi.StringWidth(text))))
-	}
-	for i, field := range hostEditorFields {
-		if field.group != group {
-			group = field.group
-			all = append(all, editorFormRow{groupHeading(group), group, -1})
-		}
-		prefix := "  "
-		if i == e.focus {
-			prefix = "› "
-			focusRow = len(all)
-		}
-		line := prefix + fitPromptText(field.label, labelWidth) + " │ "
-		if keyWidth > 0 {
-			line += promptColor(promptMuted, fitPromptText(field.key, keyWidth)) + "  "
-		}
-		line += e.displayValue(i, valueWidth)
-		if i == e.focus {
-			// Strip nested styles so the focus background spans every column.
-			line = promptColor(promptActive, ansi.Strip(line))
-		}
-		all = append(all, editorFormRow{line, group, i})
-	}
-	if height == 1 {
-		return []editorFormRow{all[focusRow]}
-	}
-	start := max(0, min(focusRow-height/2, len(all)-height))
-	var lines []editorFormRow
-	if all[start].field >= 0 {
-		// Keep a group heading visible when the viewport begins within a group.
-		start = max(start, focusRow-height+2)
-		if all[start].field >= 0 {
-			lines = append(lines, editorFormRow{groupHeading(all[start].group), all[start].group, -1})
-		}
-	}
-	for i := start; i < len(all) && len(lines) < height; i++ {
-		if all[i].field < 0 && len(lines) == height-1 {
-			break
-		}
-		lines = append(lines, all[i])
-	}
-	for len(lines) < height {
-		lines = append(lines, editorFormRow{field: -1})
-	}
-	return lines
+func (p *sshPrompt) editorFramed() bool {
+	return p.width >= 24 && p.height > editorRowsTop+editorFooterRows
 }
 
-func (e *hostConfigEditor) formRows(width, height int) []string {
-	layout := e.formLayout(width, height)
-	lines := make([]string, len(layout))
-	for i, row := range layout {
-		lines[i] = row.text
-	}
-	return lines
+func (e *hostConfigEditor) changed(i int) bool {
+	return e.values[i] != e.initial[i] || hostEditorFields[i].key == "Password" && e.passwordChanged
 }
 
-func (e *hostConfigEditor) groupNavigation(width int) string {
-	active := hostEditorFields[e.focus].group
+// Keep the group and field windows in sync with the existing flat keyboard
+// navigation. A small terminal only needs space for the current group.
+func (e *hostConfigEditor) formRows(width, height, side int) []string {
 	var groups []string
-	previous := ""
-	for _, field := range hostEditorFields {
-		if field.group == previous {
-			continue
+	active := hostEditorFields[e.focus].group
+	first, last, groupIndex, labelWidth := 0, 0, 0, 0
+	for i, field := range hostEditorFields {
+		if i == 0 || field.group != hostEditorFields[i-1].group {
+			if field.group == active {
+				first, groupIndex = i, len(groups)
+			}
+			groups = append(groups, field.group)
 		}
-		style := promptMuted
 		if field.group == active {
-			style = promptActive
+			last = i
 		}
-		groups = append(groups, promptColor(style, field.group))
-		previous = field.group
+		labelWidth = max(labelWidth, ansi.StringWidth(field.label))
 	}
-	keys := promptShortcut("PgUp/PgDn", "切换分组")
-	line := strings.Join(groups, "  /  ") + "    " + keys
-	if ansi.StringWidth(line) > width {
-		return promptColor(promptAccent, active) + "    " + keys
+
+	formWidth := width
+	if side > 0 {
+		formWidth -= side + promptPanelGap
 	}
-	return line
+	labelWidth = min(labelWidth, formWidth-8)
+	valueWidth := formWidth - labelWidth - 5
+	join := func(left, right string) string {
+		if side == 0 {
+			return right
+		}
+		return fitPromptText(left, side) + promptColor(promptRule, " │ ") + right
+	}
+	heading := "配置项"
+	if side == 0 {
+		heading = active
+	}
+	title := "   " + fitPromptText(heading, labelWidth) + "  当前值"
+	lines := []string{join(promptColor(promptMuted, "   分组"), promptColor(promptMuted, title))}
+	start := max(first, min(e.focus-height/2, last-height+1))
+	groupStart := max(0, min(groupIndex-height/2, len(groups)-height))
+	for row := 0; row < height; row++ {
+		left, right := "", ""
+		if i := groupStart + row; side > 0 && i < len(groups) {
+			if i == groupIndex {
+				left = promptColor(promptAccent, " › "+groups[i])
+			} else {
+				left = promptColor(promptMuted, "   "+groups[i])
+			}
+		}
+		if i := start + row; i <= last {
+			marker := " "
+			if e.changed(i) {
+				marker = "*"
+			}
+			if i == e.focus {
+				marker += "› "
+			} else {
+				marker += "  "
+			}
+			right = marker + fitPromptText(hostEditorFields[i].label, labelWidth) + "  " + e.displayValue(i, valueWidth)
+			if i == e.focus {
+				right = promptColor(promptActive, ansi.Strip(right))
+			}
+		}
+		lines = append(lines, join(left, right))
+	}
+	return lines
+}
+
+func (e *hostConfigEditor) editorHint() string {
+	field := hostEditorFields[e.focus]
+	hint := field.hint
+	if len(field.choices) > 0 {
+		hint = "空格切换 · " + hint
+	}
+	return field.key + "  " + hint
+}
+
+// Reserve the line above the shortcuts for the current SSH directive.
+func (e *hostConfigEditor) editorFeedback(width int) []string {
+	lines := make([]string, editorFooterRows-2)
+	hints := strings.Split(ansi.Hardwrap(e.editorHint(), width, true), "\n")
+	n := min(len(hints), 2)
+	start := len(lines) - n
+	for i, hint := range hints[:n] {
+		lines[start+i] = promptColor(promptMuted, hint)
+	}
+	if e.err != "" {
+		errors := strings.Split(ansi.Hardwrap(e.err, width, true), "\n")
+		for i, msg := range errors[:min(start, len(errors))] {
+			lines[i] = promptColor("1;31", msg)
+		}
+	} else if e.changed(e.focus) && !hostEditorFields[e.focus].secret && e.initial[e.focus] != "" {
+		lines[start-1] = promptColor(promptMuted, "原值  "+strings.ReplaceAll(e.initial[e.focus], "\n", " ⏎ "))
+	}
+	return lines
+}
+
+func (e *hostConfigEditor) editorActions(width int) string {
+	field := hostEditorFields[e.focus]
+	keys := []string{promptShortcut("Ctrl+S", "保存"), promptShortcut("Esc", "取消")}
+	switch {
+	case field.forward != 0:
+		keys = append(keys, promptShortcut("Enter", "管理规则"))
+	case field.multi:
+		keys = append(keys, promptShortcut("Ctrl+N", "换行"))
+	case len(field.choices) > 0:
+		keys = append(keys, promptShortcut("空格", "切换"))
+	}
+	keys = append(keys, promptShortcut("Tab/↑↓", "切换"), promptShortcut("PgUp/PgDn", "分组"), promptShortcut("F5", "转发"), promptShortcut("Ctrl+U", "清空"))
+	return fitPromptActions(width, keys...)
 }
 
 func (p *sshPrompt) editorView() tea.View {
@@ -649,71 +684,50 @@ func (p *sshPrompt) editorView() tea.View {
 		return p.forwardEditorView()
 	}
 	width, height := max(1, p.width), max(1, p.height)
-	title := "新增主机配置"
-	if e.block >= 0 {
-		title = "编辑主机配置 · " + e.alias
-	}
 	field := hostEditorFields[e.focus]
-	hint, hintStyle := field.hint, promptMuted
-	if len(field.choices) > 0 {
-		hint = "空格切换 · " + hint
+	title := "新增主机"
+	if e.block >= 0 {
+		title = "编辑  " + e.alias
 	}
-	if e.err != "" {
-		hint, hintStyle = e.err, "1;31"
+	for i := range hostEditorFields {
+		if e.changed(i) {
+			title += "  " + promptColor(promptAccent, "[+]")
+			break
+		}
 	}
 	var lines []string
-	margin := 0
-	if width < 24 || height < 12 {
+	if !p.editorFramed() {
+		hint := e.editorHint()
 		label := "› " + field.label + "："
-		lines = []string{promptColor(promptAccent, title),
-			label + e.displayValue(e.focus, max(1, width-ansi.StringWidth(label))),
-			promptColor(hintStyle, hint), "Ctrl+S保存 Esc取消 F5转发"}
+		if e.err != "" {
+			hint = e.err
+		}
+		row := label + e.displayValue(e.focus, max(1, width-ansi.StringWidth(label)))
+		if height >= 4 {
+			lines = append(lines, promptColor(promptAccent, title))
+		}
+		lines = append(lines, row, promptColor(promptMuted, hint), "Ctrl+S保存 Esc取消 F5转发")
 	} else {
-		panelWidth := min(width, 112)
-		margin = (width - panelWidth) / 2
-		innerWidth := panelWidth - 4
-		position := fmt.Sprintf("%d / %d", e.focus+1, len(hostEditorFields))
-		titleWidth := panelWidth - ansi.StringWidth(position) - 2
-		lines = []string{promptColor(promptAccent, fitPromptText(title, titleWidth)) + "  " + promptColor(promptMuted, position),
-			promptColor(promptMuted, "文件："+truncatePromptMiddle(e.document.path, panelWidth-6)),
-			e.groupNavigation(panelWidth)}
-		border := func(left, right string) string {
-			return promptColor(promptMuted, left+strings.Repeat("─", panelWidth-2)+right)
+		title = promptColor(promptAccent, " tssh") + "  " + title
+		path := p.displayPath(e.document.path)
+		if space := width - ansi.StringWidth(title) - 3; space >= 14 {
+			title = promptLineWithStatus(title, truncatePromptMiddle(path, space)+" ", width)
 		}
-		lines = append(lines, border("╭", "╮"))
-		for _, row := range e.formRows(innerWidth, height-10) {
-			lines = append(lines, promptColor(promptMuted, "│ ")+fitPromptText(row, innerWidth)+promptColor(promptMuted, " │"))
-		}
-		lines = append(lines, border("╰", "╯"), promptColor(promptAccent, field.group+" · "+field.label)+promptColor(promptMuted, "  "+field.key))
-		hints := strings.Split(ansi.Hardwrap(hint, panelWidth, true), "\n")
-		for i := 0; i < 2; i++ {
-			line := ""
-			if i < len(hints) {
-				line = hints[i]
-			}
-			lines = append(lines, promptColor(hintStyle, line))
-		}
-		lines = append(lines, promptShortcut("Ctrl+S", "保存")+"  "+promptShortcut("Esc", "取消")+"  "+promptShortcut("F5", "端口转发"))
-		keys := "Tab/↑↓ 切换  ←→ 移动  Ctrl+U 清空"
-		if field.forward != 0 {
-			keys = "Enter 管理规则  Tab/↑↓ 切换字段"
-		} else if len(field.choices) > 0 {
-			keys = "Tab/↑↓ 切换  空格切换选项  Ctrl+U 清空"
-		} else if field.multi {
-			keys = "Tab/↑↓ 切换  Ctrl+U 清空  Ctrl+N 添加一行"
-			if panelWidth < 50 {
-				keys = "Tab切换 Ctrl+U清空 Ctrl+N换行"
-			}
-		}
-		lines = append(lines, promptColor(promptMuted, keys))
+		side := editorSidebar(width)
+		form := e.formRows(width-2, height-editorRowsTop-editorFooterRows, side)
+		lines = append(lines, title)
+		lines = append(lines, promptFrame(form, width, side)...)
+		lines = append(lines, e.editorFeedback(width)...)
+		position := fmt.Sprintf("%d/%d", e.focus+1, len(hostEditorFields))
+		lines = append(lines, promptLineWithStatus(e.editorActions(width), position, width))
 	}
-	return renderHostEditorView(lines, width, height, margin)
+	return renderHostEditorView(lines, width, height, 0)
 }
 
 func renderHostEditorView(lines []string, width, height, margin int) tea.View {
 	lines = lines[:min(len(lines), height)]
 	for i := range lines {
-		lines[i] = fitPromptText(strings.Repeat(" ", margin)+lines[i], width)
+		lines[i] = promptSurfaceLine(strings.Repeat(" ", margin)+lines[i], width, i == height-1)
 	}
 	view := tea.NewView(strings.Join(lines, "\n"))
 	view.AltScreen = true

@@ -135,9 +135,9 @@ func sendAndSetEnv(args *sshArgs, session SshSession) (string, error) {
 	}
 	for _, env := range sendEnvs {
 		if err := session.Setenv(env.name, env.value); err != nil {
-			debug("send env failed: %s = \"%s\"", env.name, env.value)
+			debug("send env failed: %s", env.name)
 		} else {
-			debug("send env success: %s = \"%s\"", env.name, env.value)
+			debug("send env success: %s", env.name)
 		}
 	}
 
@@ -151,9 +151,9 @@ func sendAndSetEnv(args *sshArgs, session SshSession) (string, error) {
 			term = env.value
 		}
 		if err := session.Setenv(env.name, env.value); err != nil {
-			debug("set env failed: %s = \"%s\"", env.name, env.value)
+			debug("set env failed: %s", env.name)
 		} else {
-			debug("set env success: %s = \"%s\"", env.name, env.value)
+			debug("set env success: %s", env.name)
 		}
 	}
 

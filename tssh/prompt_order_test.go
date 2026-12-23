@@ -136,11 +136,11 @@ func TestHostOrderHandlesDuplicatesRemovedAndNewHosts(t *testing.T) {
 	p, path := editorTestPrompt(t, "Host one\n User first\nHost new\nHost two\nHost one\n User second\n")
 	require.NoError(t, os.WriteFile(p.config.hostOrderPath(), []byte(`["one", "missing", "two", "one"]`), 0600))
 	userConfig = &tsshConfig{configPath: path}
-	assert.Equal(t, []string{"one", "two", "one", "new"}, promptHostAliases(getAllHosts()))
+	assert.Equal(t, []string{"one", "two", "new"}, promptHostAliases(getAllHosts()))
 	// Bad metadata must not hide otherwise usable SSH hosts.
 	require.NoError(t, os.WriteFile(p.config.hostOrderPath(), []byte(`invalid`), 0600))
 	userConfig = &tsshConfig{configPath: path}
-	assert.Equal(t, []string{"one", "new", "two", "one"}, promptHostAliases(getAllHosts()))
+	assert.Equal(t, []string{"one", "new", "two"}, promptHostAliases(getAllHosts()))
 }
 
 func TestPromptReorderEmptyList(t *testing.T) {

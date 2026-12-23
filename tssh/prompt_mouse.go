@@ -40,6 +40,7 @@ func (p *sshPrompt) mouseInView(x, y int) bool {
 }
 
 func (p *sshPrompt) mousePanel(x int) (details, valid bool) {
+	x-- // Skip the left edge of the frame.
 	left, right := p.panelWidths()
 	if right == 0 {
 		return p.detailFocus, true
@@ -54,7 +55,7 @@ func (p *sshPrompt) mousePanel(x int) (details, valid bool) {
 }
 
 func (p *sshPrompt) wheelPrompt(msg tea.MouseWheelMsg) {
-	if !p.mouseInView(msg.X, msg.Y) || msg.Mod != 0 || p.height < promptChromeRows+1 ||
+	if !p.mouseInView(msg.X, msg.Y) || msg.Mod != 0 || !p.framed() || msg.X == 0 || msg.X == p.width-1 ||
 		promptMouseMode() == tea.MouseModeNone || msg.Y < promptPanelTop || msg.Y >= promptBodyTop+p.pageSize() {
 		return
 	}
@@ -78,10 +79,11 @@ func (p *sshPrompt) wheelPrompt(msg tea.MouseWheelMsg) {
 }
 
 func (p *sshPrompt) editorMouseInForm(x, y int) bool {
-	panelWidth := min(p.width, 112)
-	margin := (p.width - panelWidth) / 2
-	return promptMouseMode() != tea.MouseModeNone && p.width >= 24 && p.height >= 12 &&
-		x >= margin+2 && x < margin+panelWidth-2 && y >= 4 && y < p.height-6
+	if side := editorSidebar(p.width); side > 0 && x > side && x <= side+promptPanelGap {
+		return false
+	}
+	return promptMouseMode() != tea.MouseModeNone && p.editorFramed() &&
+		x > 0 && x < p.width-1 && y >= editorRowsTop && y < p.height-editorFooterRows
 }
 
 func (p *sshPrompt) wheelEditor(msg tea.MouseWheelMsg) {

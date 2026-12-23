@@ -570,7 +570,7 @@ func newFileUnlinker(path string, closer io.Closer) func() error {
 
 	// Snapshot the file information at creation time to prevent
 	// accidental unlinking if the file is replaced later.
-	createdInfo, err := os.Stat(path)
+	createdInfo, err := os.Lstat(path)
 	if err != nil {
 		warning("stat created file [%s] failed: %v", path, err)
 	}
@@ -588,7 +588,7 @@ func newFileUnlinker(path string, closer io.Closer) func() error {
 			}
 
 			// 3. Verify the file identity (Inode check) before unlinking.
-			currentInfo, err := os.Stat(path)
+			currentInfo, err := os.Lstat(path)
 			if err != nil { // File might already be gone, which is fine.
 				return
 			}

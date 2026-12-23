@@ -180,7 +180,7 @@ func (p *sshPrompt) deleteHost() {
 		return
 	}
 	cursor := p.cursor
-	refreshed := &tsshConfig{configPath: p.config.configPath, exConfigPath: p.config.exConfigPath}
+	refreshed := &tsshConfig{home: p.config.home, configPath: p.config.configPath, exConfigPath: p.config.exConfigPath}
 	userConfig, p.config = refreshed, refreshed
 	p.hosts = getAllHosts()
 	p.detailCache = nil

@@ -54,11 +54,6 @@ type expectSender struct {
 	input  string
 }
 
-type expectSendText struct {
-	showText string
-	sendText string
-}
-
 type caseSend struct {
 	pattern string
 	sender  *expectSender
@@ -86,36 +81,20 @@ func newTextSender(expect *sshExpect, input string) *expectSender {
 	return &expectSender{expect, false, input}
 }
 
-func (s *expectSender) newSendText(showText, sendText string) *expectSendText {
-	est := &expectSendText{}
-
-	if enableDebugLogging {
-		if expanded, err := expandTokens(showText, s.expect.param, "%hprnLlj"); err != nil {
-			warning("expand send text [%s] failed: %v", showText, err)
-			est.showText = showText
-		} else {
-			est.showText = expanded
-		}
+func (s *expectSender) expandSendText(text string) string {
+	expanded, err := expandTokens(text, s.expect.param, "%hprnLlj")
+	if err != nil {
+		warning("expand expect send text failed")
+		return text
 	}
-
-	if expanded, err := expandTokens(sendText, s.expect.param, "%hprnLlj"); err != nil {
-		if enableWarningLogging {
-			warning("expand send text %s failed: %v", strconv.QuoteToASCII(sendText), strconv.QuoteToASCII(err.Error()))
-		}
-		est.sendText = sendText
-	} else {
-		est.sendText = expanded
-	}
-
-	return est
+	return expanded
 }
 
-func (s *expectSender) decodeText(text string) []*expectSendText {
-	var texts []*expectSendText
+func (s *expectSender) decodeText(text string) []string {
+	var texts []string
 	var buf strings.Builder
 	state := byte(0)
-	idx := 0
-	for i, c := range text {
+	for _, c := range text {
 		if state == 0 {
 			switch c {
 			case '\\':
@@ -136,20 +115,19 @@ func (s *expectSender) decodeText(text string) []*expectSendText {
 		case 't':
 			buf.WriteRune('\t')
 		case '|':
-			texts = append(texts, s.newSendText(text[idx:i-1], buf.String()))
-			idx = i + 1
+			texts = append(texts, s.expandSendText(buf.String()))
 			buf.Reset()
 		default:
-			warning("token [\\%c] in [%s] is not supported yet", c, text)
+			warning("unsupported escape in expect send text")
 			buf.WriteRune('\\')
 			buf.WriteRune(c)
 		}
 	}
 	if state != 0 {
-		warning("[%s] ends with \\ is invalid", text)
+		warning("incomplete escape in expect send text")
 		buf.WriteRune('\\')
 	}
-	texts = append(texts, s.newSendText(text[idx:], buf.String()))
+	texts = append(texts, s.expandSendText(buf.String()))
 	return texts
 }
 
@@ -189,14 +167,13 @@ func (s *expectSender) sendInput(writer io.Writer, id string) bool {
 		if eachSleep || enterSleep {
 			sleepTime = s.getExpectSleepTime()
 		}
+		debug("expect %s sending input", id)
 		for _, input := range []byte(s.input) {
-			debug("expect %s send: %s", id, "*")
 			if err := writeAll(writer, []byte{input}); err != nil {
 				warning("expect %s send input failed: %v", id, err)
 				return false
 			}
 			if eachSleep {
-				debug("expect %s sleep: %v", id, sleepTime)
 				time.Sleep(sleepTime)
 			}
 		}
@@ -204,7 +181,6 @@ func (s *expectSender) sendInput(writer io.Writer, id string) bool {
 			debug("expect %s sleep: %v", id, sleepTime)
 			time.Sleep(sleepTime)
 		}
-		debug("expect %s send: \\r", id)
 		if err := writeAll(writer, []byte("\r")); err != nil {
 			warning("expect %s send input failed: %v", id, err)
 			return false
@@ -219,11 +195,11 @@ func (s *expectSender) sendInput(writer io.Writer, id string) bool {
 			debug("expect %s sleep: %v", id, sleepTime)
 			time.Sleep(sleepTime)
 		}
-		if text.sendText == "" {
+		if text == "" {
 			continue
 		}
-		debug("expect %s send: %s", id, text.showText)
-		if err := writeAll(writer, []byte(text.sendText)); err != nil {
+		debug("expect %s sending input", id)
+		if err := writeAll(writer, []byte(text)); err != nil {
 			warning("expect %s send input failed: %v", id, err)
 			return false
 		}
@@ -234,12 +210,12 @@ func (s *expectSender) sendInput(writer io.Writer, id string) bool {
 func (c *caseSendList) splitConfig(config string) (string, string, error) {
 	index := strings.IndexFunc(config, unicode.IsSpace)
 	if index <= 0 {
-		return "", "", fmt.Errorf("invalid expect case send: %s", config)
+		return "", "", fmt.Errorf("invalid expect case send")
 	}
 	pattern := strings.TrimSpace(config[:index])
 	send := strings.TrimSpace(config[index+1:])
 	if pattern == "" || send == "" {
-		return "", "", fmt.Errorf("invalid expect case send: %s", config)
+		return "", "", fmt.Errorf("invalid expect case send")
 	}
 	return pattern, send, nil
 }
@@ -291,7 +267,7 @@ func (e *sshExpect) captureOutput(reader io.Reader, ch chan<- []byte) ([]byte, e
 				return buf, nil
 			case ch <- buf:
 				if enableDebugLogging {
-					debug("expect capture output: %s", strconv.QuoteToASCII(string(buf)))
+					debug("expect captured %d bytes", len(buf))
 				}
 			}
 		}

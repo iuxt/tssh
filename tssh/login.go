@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,6 +62,8 @@ type sshParam struct {
 	ipv4          bool
 	ipv6          bool
 	loginComplete atomic.Bool
+	lastRead      atomic.Int64
+	jumpPath      []string
 }
 
 func (p *sshParam) setNetworkAddressFamily(conn net.Conn) {
@@ -111,9 +114,9 @@ func parseDestination(dest string) (user, host, port string) {
 
 func canonicalizeHost(args *sshArgs, host string) (string, error) {
 	maxDots := 1
-	if canonicalizeMaxDots := getConfig(host, "CanonicalizeMaxDots"); canonicalizeMaxDots != "" {
+	if canonicalizeMaxDots := args.settings().getConfig(host, "CanonicalizeMaxDots"); canonicalizeMaxDots != "" {
 		if val, err := strconv.ParseUint(canonicalizeMaxDots, 10, 16); err != nil {
-			warning("CanonicalizeMaxDots [%s] invalid: %v", canonicalizeMaxDots, err)
+			args.warning("CanonicalizeMaxDots [%s] invalid: %v", canonicalizeMaxDots, err)
 		} else {
 			maxDots = int(val)
 		}
@@ -122,7 +125,7 @@ func canonicalizeHost(args *sshArgs, host string) (string, error) {
 		return host, nil
 	}
 
-	domains := getConfigSplits(host, "CanonicalDomains")
+	domains := args.settings().getConfigSplits(host, "CanonicalDomains")
 	if len(domains) == 0 {
 		return host, nil
 	}
@@ -135,7 +138,7 @@ func canonicalizeHost(args *sshArgs, host string) (string, error) {
 		}
 	}
 
-	if strings.ToLower(getConfig(host, "CanonicalizeFallbackLocal")) == "no" {
+	if strings.ToLower(args.settings().getConfig(host, "CanonicalizeFallbackLocal")) == "no" {
 		return "", fmt.Errorf("could not resolve canonical hostname for [%s]", host)
 	}
 
@@ -147,10 +150,14 @@ func getSshParam(args *sshArgs, proxy bool) (*sshParam, error) {
 
 	// login dest
 	destUser, destHost, destPort := parseDestination(args.Destination)
+	if args.selectedAlias {
+		destUser, destHost, destPort = "", args.Destination, ""
+	}
 	if destHost == "" {
 		return nil, fmt.Errorf("invalid destination (empty host): %s", args.Destination)
 	}
 
+	args.originalDest = args.Destination
 	args.Destination = destHost
 
 	// login host
@@ -161,7 +168,7 @@ func getSshParam(args *sshArgs, proxy bool) (*sshParam, error) {
 			return nil, fmt.Errorf("expand HostName [%s] failed: %v", hostName, err)
 		}
 		param.host = expandedHostName
-	} else if canonicalize := strings.ToLower(getConfig(destHost, "CanonicalizeHostname")); canonicalize != "" {
+	} else if canonicalize := strings.ToLower(args.settings().getConfig(destHost, "CanonicalizeHostname")); canonicalize != "" {
 		if canonicalize == "always" || (!proxy && canonicalize == "yes") {
 			host, err := canonicalizeHost(args, destHost)
 			if err != nil {
@@ -179,7 +186,7 @@ func getSshParam(args *sshArgs, proxy bool) (*sshParam, error) {
 	} else if destUser != "" {
 		param.user = destUser
 	} else {
-		userName := getConfig(destHost, "User")
+		userName := args.settings().getConfig(destHost, "User")
 		if userName != "" {
 			param.user = userName
 		} else {
@@ -203,7 +210,7 @@ func getSshParam(args *sshArgs, proxy bool) (*sshParam, error) {
 	} else if destPort != "" {
 		param.port = destPort
 	} else {
-		port := getConfig(destHost, "Port")
+		port := args.settings().getConfig(destHost, "Port")
 		if port != "" {
 			param.port = port
 		} else {
@@ -215,9 +222,9 @@ func getSshParam(args *sshArgs, proxy bool) (*sshParam, error) {
 	if dnsSrvName := getExOptionConfig(args, "DnsSrvName"); dnsSrvName != "" {
 		host, port, err := lookupDnsSrv(dnsSrvName)
 		if err != nil {
-			warning("lookup dns srv [%s] failed: %v", dnsSrvName, err)
+			args.warning("lookup dns srv [%s] failed: %v", dnsSrvName, err)
 		} else {
-			debug("dns srv [%s] resolves to [%s:%s]", dnsSrvName, host, port)
+			args.debug("dns srv [%s] resolves to [%s:%s]", dnsSrvName, host, port)
 			param.host = host
 			param.port = port
 		}
@@ -272,7 +279,7 @@ func getProxyParam(param *sshParam) {
 		return
 	}
 
-	proxyJump = getConfig(args.Destination, "ProxyJump")
+	proxyJump = args.settings().getConfig(args.Destination, "ProxyJump")
 	if strings.EqualFold(proxyJump, "none") {
 		return
 	}
@@ -281,7 +288,7 @@ func getProxyParam(param *sshParam) {
 		return
 	}
 
-	proxyCommand = getConfig(args.Destination, "ProxyCommand")
+	proxyCommand = args.settings().getConfig(args.Destination, "ProxyCommand")
 	if strings.EqualFold(proxyCommand, "none") {
 		return
 	}
@@ -364,7 +371,7 @@ func (p *cmdPipe) Close() error {
 }
 
 func execProxyCommand(param *sshParam) (net.Conn, string, error) {
-	command := resolveHomeDir(param.command)
+	command := param.args.settings().resolveHomeDir(param.command)
 	debug("exec proxy command: %s", command)
 
 	argv, err := splitCommandLine(command)
@@ -409,7 +416,7 @@ func parseRemoteCommand(param *sshParam) (string, error) {
 		return "", nil
 	}
 	if command == "" {
-		command = getConfig(args.Destination, "RemoteCommand")
+		command = args.settings().getConfig(args.Destination, "RemoteCommand")
 	}
 	expandedCmd, err := expandTokens(command, param, "%CdhijkLlnpru")
 	if err != nil {
@@ -453,9 +460,18 @@ func requestTerminal(args *sshArgs, hasCommand bool) (bool, error) {
 	}
 }
 
-var lastServerAliveTime atomic.Int64
-
 func setupLogLevel(args *sshArgs) func() {
+	if args.library != nil {
+		if !args.Debug {
+			switch strings.ToLower(getOptionConfig(args, "LogLevel")) {
+			case "quiet", "fatal":
+				args.quiet = true
+			case "verbose", "debug", "debug1", "debug2", "debug3":
+				args.Debug = true
+			}
+		}
+		return func() {}
+	}
 	previousDebug, previousWarning := enableDebugLogging, enableWarningLogging
 	reset := func() {
 		if enableDebugLogging != previousDebug {
@@ -511,7 +527,7 @@ func getConnectTimeout(args *sshArgs) time.Duration {
 	value, err := strconv.ParseUint(connectTimeout, 10, 32)
 	if err != nil {
 		if strings.ToLower(connectTimeout) != "none" {
-			warning("ConnectTimeout [%s] invalid: %v", connectTimeout, err)
+			args.warning("ConnectTimeout [%s] invalid: %v", connectTimeout, err)
 		}
 		return kDefaultConnectTimeout
 	}
@@ -540,43 +556,39 @@ func getClientConfig(param *sshParam) (*ssh.ClientConfig, error) {
 	}, nil
 }
 
-func connectViaProxyJump(param *sshParam, config *ssh.ClientConfig) (SshClient, error) {
-	debug("login to [%s] via proxy jump [%s] addr: %s", param.args.Destination, param.proxy.name, param.addr)
+func connectViaProxyJump(param *sshParam, config *ssh.ClientConfig) (*sshClientWrapper, error) {
+	param.args.debug("login to [%s] via proxy jump [%s] addr: %s", param.args.Destination, param.proxy.name, param.addr)
 	network := getNetworkAddressFamily(param.args)
 	conn, err := param.proxy.client.DialTimeout(network, param.addr, config.Timeout)
 	if err != nil {
 		return nil, fmt.Errorf("proxy jump [%s] dial [%s] [%s] failed: %v", param.proxy.name, network, param.addr, err)
 	}
 	param.setNetworkAddressFamily(conn)
-	ncc, chans, reqs, err := newClientConnWithTimeout(conn, param.addr, config)
+	ncc, chans, reqs, err := newClientConnWithTimeout(conn, param.addr, config, &param.lastRead)
 	if err != nil {
 		return nil, fmt.Errorf("proxy jump [%s] new conn [%s] failed: %v", param.proxy.name, param.addr, err)
 	}
-	debug("login to [%s] via proxy jump [%s] success", param.args.Destination, param.proxy.name)
-	addOnExitFunc(func() {
-		_ = param.proxy.client.Close()
-		debug("proxy jump [%s] close completed", param.proxy.name)
-	})
+	param.args.debug("login to [%s] via proxy jump [%s] success", param.args.Destination, param.proxy.name)
 	return sshNewClient(ncc, chans, reqs), nil
 }
 
-func connectViaProxyCommand(param *sshParam, config *ssh.ClientConfig) (SshClient, error) {
+func connectViaProxyCommand(param *sshParam, config *ssh.ClientConfig) (*sshClientWrapper, error) {
 	conn, cmd, err := execProxyCommand(param)
-	debug("login to [%s] via proxy command [%s] addr: %s", param.args.Destination, cmd, param.addr)
+	param.args.debug("login to [%s] via proxy command [%s] addr: %s", param.args.Destination, cmd, param.addr)
 	if err != nil {
 		return nil, fmt.Errorf("proxy command [%s] exec failed: %v", cmd, err)
 	}
-	ncc, chans, reqs, err := newClientConnWithTimeout(conn, param.addr, config)
+	ncc, chans, reqs, err := newClientConnWithTimeout(conn, param.addr, config, &param.lastRead)
 	if err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("proxy command [%s] new conn [%s] failed: %v", cmd, param.addr, err)
 	}
-	debug("login to [%s] via proxy command [%s] success", param.args.Destination, cmd)
+	param.args.debug("login to [%s] via proxy command [%s] success", param.args.Destination, cmd)
 	return sshNewClient(ncc, chans, reqs), nil
 }
 
-func connectDirectly(param *sshParam, config *ssh.ClientConfig) (SshClient, error) {
-	debug("login to [%s] addr: %s", param.args.Destination, param.addr)
+func connectDirectly(param *sshParam, config *ssh.ClientConfig) (*sshClientWrapper, error) {
+	param.args.debug("login to [%s] addr: %s", param.args.Destination, param.addr)
 	var dialer net.Dialer
 	if config.Timeout > 0 {
 		dialer.Timeout = config.Timeout
@@ -587,19 +599,31 @@ func connectDirectly(param *sshParam, config *ssh.ClientConfig) (SshClient, erro
 		return nil, fmt.Errorf("login to [%s] dial [%s] [%s] failed: %v", param.args.Destination, network, param.addr, err)
 	}
 	param.setNetworkAddressFamily(conn)
-	ncc, chans, reqs, err := newClientConnWithTimeout(conn, param.addr, config)
+	ncc, chans, reqs, err := newClientConnWithTimeout(conn, param.addr, config, &param.lastRead)
 	if err != nil {
 		return nil, fmt.Errorf("login to [%s] new conn [%s] failed: %v", param.args.Destination, param.addr, err)
 	}
-	debug("login to [%s] success", param.args.Destination)
+	param.args.debug("login to [%s] success", param.args.Destination)
 	return sshNewClient(ncc, chans, reqs), nil
 }
 
-func tcpLogin(param *sshParam, proxy *proxyJump) (SshClient, error) {
+func checkProxyJump(path []string, next string) error {
+	const maxHops = 32
+	if slices.Contains(path, next) || len(path) > maxHops {
+		return fmt.Errorf("ProxyJump cycle or too many hops: %s", strings.Join(append(path, next), " -> "))
+	}
+	return nil
+}
+
+func tcpLogin(param *sshParam, proxy *proxyJump) (*sshClientWrapper, error) {
 	// ssh multiplexing
 	if client := connectViaControl(param); client != nil {
 		param.control = true
 		return client, nil
+	}
+
+	if isConfigYes(getOptionConfig(param.args, "Compression")) {
+		param.args.warning("Compression is only supported by an OpenSSH control master. Continuing without compression.")
 	}
 
 	// init config
@@ -630,15 +654,22 @@ func tcpLogin(param *sshParam, proxy *proxyJump) (SshClient, error) {
 		return client, err
 	}
 
-	for _, proxyName := range param.proxies { // proxy login
-		proxyParam, err := getSshParam(&sshArgs{Destination: proxyName}, true)
+	path := append(param.jumpPath, param.args.originalDest)
+	for _, proxyName := range param.proxies {
+		if err := checkProxyJump(path, proxyName); err != nil {
+			return nil, err
+		}
+		proxyParam, err := getSshParam(&sshArgs{Destination: proxyName, library: param.args.library}, true)
 		if err != nil {
 			return nil, err
 		}
+		proxyParam.jumpPath = path
 		proxyClient, err := sshLogin(proxyParam, proxy)
 		if err != nil {
 			return nil, err
 		}
+		param.args.onDisconnect(func() { _ = proxyClient.Close() })
+		path = append(path, proxyName)
 		proxy = &proxyJump{client: proxyClient, name: proxyName}
 	}
 	param.proxy = proxy
@@ -646,7 +677,7 @@ func tcpLogin(param *sshParam, proxy *proxyJump) (SshClient, error) {
 	return client, err
 }
 
-func sshLogin(param *sshParam, proxy *proxyJump) (SshClient, error) {
+func sshLogin(param *sshParam, proxy *proxyJump) (*sshClientWrapper, error) {
 	// setup log level
 	resetLogLevel := setupLogLevel(param.args)
 	defer resetLogLevel()
@@ -658,18 +689,18 @@ func sshLogin(param *sshParam, proxy *proxyJump) (SshClient, error) {
 	return client, err
 }
 
-func keepAlive(sshConn *sshConnection) {
+func keepAlive(sshConn *sshConnection, client *sshClientWrapper) {
 	serverAliveInterval := uint32(0)
 	if c := getOptionConfig(sshConn.param.args, "ServerAliveInterval"); c != "" {
 		v, err := strconv.ParseUint(c, 10, 32)
 		if err != nil {
-			warning("ServerAliveInterval [%s] is invalid: %v", c, err)
+			sshConn.param.args.warning("ServerAliveInterval [%s] is invalid: %v", c, err)
 		} else {
 			serverAliveInterval = uint32(v)
 		}
 	}
 	if serverAliveInterval == 0 {
-		debug("no keep alive for [%s]", sshConn.param.args.Destination)
+		sshConn.param.args.debug("no keep alive for [%s]", sshConn.param.args.Destination)
 		return
 	}
 
@@ -677,73 +708,78 @@ func keepAlive(sshConn *sshConnection) {
 	if c := getOptionConfig(sshConn.param.args, "ServerAliveCountMax"); c != "" {
 		v, err := strconv.ParseUint(c, 10, 32)
 		if err != nil {
-			warning("ServerAliveCountMax [%s] is invalid: %v", c, err)
+			sshConn.param.args.warning("ServerAliveCountMax [%s] is invalid: %v", c, err)
 		} else {
 			serverAliveCountMax = uint32(v)
 		}
 	}
 
-	sendKeepAlive := func(idx int) {
-		debug("keep alive [%d] sending", idx)
-		if _, _, err := sshConn.client.SendRequest("keepalive@openssh.com", true, nil); err != nil {
-			if !isClosedError(err) {
-				debug("keep alive [%d] failed: %v", idx, err)
-			}
-			return
+	interval := time.Duration(serverAliveInterval) * time.Second
+	var timeout time.Duration
+	if serverAliveCountMax != 0 {
+		timeout = time.Duration(1<<63 - 1)
+		if interval <= timeout/time.Duration(serverAliveCountMax) {
+			timeout = interval * time.Duration(serverAliveCountMax)
 		}
-		debug("keep alive [%d] success", idx)
 	}
-
+	last := &sshConn.param.lastRead
+	last.Store(time.Now().UnixMilli())
 	go func() {
-		lastServerAliveTime.Store(time.Now().UnixMilli())
-		concurrent := make(chan struct{}, 2) // do not close to prevent writing after closing
-		aliveTimeout := int64(serverAliveInterval) * int64(serverAliveCountMax) * 1000
-		intervalTime := int64(serverAliveInterval)*1000 - 300 // send keep alive a little earlier
-
+		// At most one unanswered request. The watchdog must remain responsive
+		// even when the server never acknowledges the probe.
+		pending := make(chan struct{}, 1)
+		tick := interval - 300*time.Millisecond
+		timer := time.NewTimer(tick)
+		defer timer.Stop()
 		for {
-			sleepTime := lastServerAliveTime.Load() + intervalTime - time.Now().UnixMilli()
-			if sleepTime > 0 {
-				time.Sleep(time.Duration(sleepTime) * time.Millisecond)
+			select {
+			case <-client.done:
+				return
+			case <-timer.C:
+			}
+			idle := time.Since(time.UnixMilli(last.Load()))
+			if idle < tick {
+				timer.Reset(tick - idle)
 				continue
 			}
-
-			n := 1
-			go sendKeepAlive(n)
-
-			ticker := time.NewTicker(time.Duration(intervalTime) * time.Millisecond)
-			for range ticker.C {
-				sleepTime = lastServerAliveTime.Load() + intervalTime - time.Now().UnixMilli()
-				if sleepTime > 0 {
-					ticker.Stop()
-					time.Sleep(time.Duration(sleepTime) * time.Millisecond)
-					break
+			if timeout > 0 && idle >= timeout {
+				if sshConn.param.args.library != nil {
+					client.stop(true)
+					_ = client.Close()
+				} else {
+					sshConn.forceExit(kExitCodeKeepAlive, fmt.Sprintf("Exit due to keep alive timeout [%s]", timeout))
 				}
-
-				if aliveTimeout > 0 && time.Now().UnixMilli()-lastServerAliveTime.Load() > aliveTimeout {
-					ticker.Stop()
-					sshConn.forceExit(kExitCodeKeepAlive, fmt.Sprintf(
-						"Exit due to keep alive timeout [%ds], ServerAliveInterval [%d], ServerAliveCountMax [%d]",
-						aliveTimeout/1000, serverAliveInterval, serverAliveCountMax))
-					return
-				}
-
-				n++
-				select {
-				case concurrent <- struct{}{}:
-					go func() {
-						sendKeepAlive(n)
-						<-concurrent
-					}()
-				default:
-					debug("keep alive [%d] dropped (concurrent limit)", n)
-				}
+				return
 			}
+			select {
+			case pending <- struct{}{}:
+				go func() {
+					defer func() { <-pending }()
+					_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+					if err != nil && !isClosedError(err) {
+						sshConn.param.args.debug("keep alive failed: %v", err)
+					}
+				}()
+			default:
+			}
+			next := tick
+			if timeout > 0 {
+				next = min(next, timeout-idle)
+			}
+			timer.Reset(next)
 		}
 	}()
 }
 
 func sshConnect(args *sshArgs) (*sshConnection, error) {
-	defer cleanupAfterLogin()
+	if r := args.library; r != nil {
+		defer func() {
+			runCleanup(r.afterLogin)
+			r.afterLogin = nil
+		}()
+	} else {
+		defer cleanupAfterLogin()
+	}
 	// init ssh param
 	param, err := getSshParam(args, false)
 	if err != nil {
@@ -773,9 +809,15 @@ func sshConnect(args *sshArgs) (*sshConnection, error) {
 		tty:      tty,
 	}
 
-	// tcp keep alive
+	if args.library != nil {
+		if callbacks := args.library.onClose; len(callbacks) > 0 {
+			client.onClose = sync.OnceFunc(func() { runCleanup(callbacks) })
+		}
+		// The peer can close before the caller invokes either Wait or Close.
+		go func() { _ = client.Wait() }()
+	}
 	if !param.control {
-		keepAlive(sshConn)
+		keepAlive(sshConn, client)
 	}
 
 	return sshConn, nil

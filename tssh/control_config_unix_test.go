@@ -19,13 +19,17 @@ func TestControlMasterUsesActiveConfiguration(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config")
 	included := filepath.Join(dir, "included")
-	require.NoError(t, os.WriteFile(included, []byte("Host prod\n IdentityFile ~/review-key\n EnableSessionLog yes\nHost other\n 6e616d653a20Command unused-secret-command\n"), 0600))
+	require.NoError(t, os.WriteFile(included, []byte("Host prod\n IdentityFile ~/review-key\n EnableSessionLog yes\n EnableTerminalKeepAlive yes\n TerminalKeepAliveInterval 90\n TerminalKeepAliveChars abc\nHost other\n 6e616d653a20Command unused-secret-command\n"), 0600))
 	require.NoError(t, os.WriteFile(path, []byte("IgnoreUnknown ReviewCustom\nReviewCustom value\nInclude "+included+"\nHost prod\n HostName config-host\n User config-user\n Port 2200\n GroupLabels production\n ControlMaster auto\n ControlPath /tmp/review-%C\n PasswordCommand review-secret-command\n"), 0600))
 	userConfig = &tsshConfig{configPath: path}
 	args := &sshArgs{Destination: "dest-user@prod:2300", originalDest: "dest-user@prod:2300"}
 	param, err := getSshParam(args, false)
 	require.NoError(t, err)
+	require.NoError(t, args.Option.UnmarshalText([]byte("Password=private-marker")))
+	require.NoError(t, args.Option.UnmarshalText([]byte("Compression=yes")))
 	argv := controlMasterArgs(param)
+	assert.NotContains(t, strings.Join(argv, " "), "private-marker")
+	assert.Contains(t, argv, "-ocompression=yes")
 	assert.Contains(t, argv, path)
 	assert.Contains(t, argv, "-oHostName=config-host")
 	assert.Contains(t, argv, "dest-user")

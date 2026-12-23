@@ -25,9 +25,6 @@ SOFTWARE.
 package tssh
 
 import (
-	"bytes"
-	"os/exec"
-	"strings"
 	"time"
 
 	"github.com/pquerna/otp/totp"
@@ -36,33 +33,15 @@ import (
 func getOtpCommandOutput(command, question string) string {
 	argv, err := splitCommandLine(command)
 	if err != nil || len(argv) == 0 {
-		warning("split otp command failed: %v", err)
+		warning("split otp command failed")
 		return ""
 	}
-	var args []string
-	for i, arg := range argv {
-		if i > 0 && arg == "%q" {
-			arg = question
+	for i := 1; i < len(argv); i++ {
+		if argv[i] == "%q" {
+			argv[i] = question
 		}
-		debug("otp command argv[%d] = %s", i, arg)
-		args = append(args, arg)
 	}
-	cmd := exec.Command(args[0], args[1:]...)
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	if err := cmd.Run(); err != nil {
-		if errBuf.Len() > 0 {
-			warning("exec otp command failed: %v, %s", err, strings.TrimSpace(errBuf.String()))
-		} else {
-			warning("exec otp command failed: %v", err)
-		}
-		return ""
-	}
-	if enableDebugLogging && errBuf.Len() > 0 {
-		debug("otp command stderr output: %s", errBuf.String())
-	}
-	return strings.TrimSpace(outBuf.String())
+	return runSecretCommand(argv)
 }
 
 func getTotpCode(secret string) string {

@@ -619,6 +619,9 @@ type Host struct {
 	matchKeyword string
 }
 
+// IsMatch distinguishes a conditional Match block from a Host declaration.
+func (h *Host) IsMatch() bool { return h.isMatch }
+
 // Matches returns true if the Host matches for the given alias. For
 // a description of the rules that provide a match, see the manpage for
 // ssh_config.

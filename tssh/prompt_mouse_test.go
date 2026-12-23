@@ -55,14 +55,18 @@ func TestPromptMouseWheelPanelsHelpAndSearch(t *testing.T) {
 	assert.Equal(t, tea.MouseModeCellMotion, p.View().MouseMode)
 	pressPrompt(p, "a")
 	left, _ := p.panelWidths()
-	p.Update(tea.MouseWheelMsg{X: left + 1, Y: 6, Button: tea.MouseWheelDown})
-	assert.False(t, p.detailFocus, "the divider is not a panel")
-	assert.Zero(t, p.detailOffset)
-	p.Update(tea.MouseWheelMsg{X: left + 3, Y: 6, Button: tea.MouseWheelDown})
+	for _, x := range []int{0, left + 1, left + 2, left + 3, p.width - 1} {
+		p.Update(tea.MouseWheelMsg{X: x, Y: 6, Button: tea.MouseWheelDown})
+		assert.False(t, p.detailFocus, "the frame and divider are not panels")
+		assert.Zero(t, p.cursor)
+		assert.Zero(t, p.detailOffset)
+	}
+	rightStart := 1 + left + promptPanelGap
+	p.Update(tea.MouseWheelMsg{X: rightStart, Y: 6, Button: tea.MouseWheelDown})
 	assert.True(t, p.detailFocus)
 	assert.Equal(t, 3, p.detailOffset)
 	assert.Equal(t, "开发环境", p.currentHost().Alias)
-	p.Update(tea.MouseWheelMsg{X: left + 3, Y: 6, Button: tea.MouseWheelUp})
+	p.Update(tea.MouseWheelMsg{X: rightStart, Y: 6, Button: tea.MouseWheelUp})
 	assert.Zero(t, p.detailOffset)
 	p.Update(tea.MouseWheelMsg{X: 5, Y: 6, Button: tea.MouseWheelDown})
 	assert.False(t, p.detailFocus)
@@ -87,7 +91,7 @@ func TestPromptMouseWheelBounds(t *testing.T) {
 	p := newSSHPrompt(promptTestHosts(), "")
 	p.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
 	cursor := p.cursor
-	for _, point := range [][2]int{{-1, 5}, {40, 5}, {4, -1}, {4, 12}, {4, 0}, {4, 11}} {
+	for _, point := range [][2]int{{-1, 5}, {40, 5}, {4, -1}, {4, 12}, {4, 0}, {4, 11}, {0, 5}, {39, 5}, {4, 1}, {4, 9}} {
 		p.Update(tea.MouseWheelMsg{X: point[0], Y: point[1], Button: tea.MouseWheelDown})
 		assert.Equal(t, cursor, p.cursor)
 	}
@@ -123,13 +127,19 @@ func TestPromptMouseEditorWheelAndIgnoredClicks(t *testing.T) {
 		p.Update(tea.WindowSizeMsg{Width: width, Height: 24})
 		e := p.editor
 		e.focus, e.caret = 0, 0
-		margin := (width - min(width, 112)) / 2
-		p.Update(tea.MouseClickMsg{X: margin + 5, Y: 6, Button: tea.MouseLeft})
+		x := editorSidebar(width) + 5
+		p.Update(tea.MouseClickMsg{X: x, Y: 6, Button: tea.MouseLeft})
 		assert.Zero(t, e.focus)
 		assert.Zero(t, e.caret)
-		p.Update(tea.MouseWheelMsg{X: margin, Y: 6, Button: tea.MouseWheelDown})
-		assert.Zero(t, e.focus, "border / margin wheels must not change focus")
-		p.Update(tea.MouseWheelMsg{X: margin + 5, Y: 6, Button: tea.MouseWheelDown})
+		points := [][2]int{{0, 6}, {width - 1, 6}, {x, 1}, {x, 2}, {x, 19}, {x, 20}, {x, 23}}
+		if side := editorSidebar(width); side > 0 {
+			points = append(points, [2]int{side + 2, 6})
+		}
+		for _, point := range points {
+			p.Update(tea.MouseWheelMsg{X: point[0], Y: point[1], Button: tea.MouseWheelDown})
+			assert.Zero(t, e.focus, "wheel outside form must not change focus at %v", point)
+		}
+		p.Update(tea.MouseWheelMsg{X: x, Y: 6, Button: tea.MouseWheelDown})
 		assert.Equal(t, 3, e.focus)
 		assert.Equal(t, tea.MouseModeCellMotion, p.View().MouseMode)
 	}

@@ -167,6 +167,42 @@ func TestPromptSearchKeepsSelectedHost(t *testing.T) {
 	assert.Same(t, selected, p.currentHost())
 }
 
+func TestPromptListShowsConfiguredDetailsWithoutChangingFocus(t *testing.T) {
+	p, _ := editorTestPrompt(t, "Host api\n HostName 10.0.1.2\n User deploy\n Port 2222\n GroupLabels 生产 API\n ProxyJump gate,edge\n ServerAliveInterval 30\n IdentityFile ~/.ssh/key\n RemoteCommand uptime\nHost gate\n HostName 10.0.0.1\n")
+	for _, width := range []int{80, 110} {
+		p.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+		view := p.View().Content
+		assert.Contains(t, view, "48;2;166;209;137m")
+		plain := ansi.Strip(view)
+		for _, text := range []string{"连接详情 · 已配置", "deploy@10.0.1.2:2222", "生产 API", "~/.ssh/key", "ProxyJump（配置）", "gate,edge", "ServerAliveInterval（配置）", "RemoteCommand（配置）", "uptime", "1/2", "a 全部配置"} {
+			assert.Contains(t, plain, text)
+		}
+		assert.NotContains(t, plain, "（默认）")
+		pressPrompt(p, "a")
+		assert.False(t, p.detailFocus)
+		all := ansi.Strip(p.View().Content)
+		for _, text := range []string{"连接详情 · 全部", "ProxyCommand（默认）", "未设置", "a 仅已配置"} {
+			assert.Contains(t, all, text)
+		}
+		pressPrompt(p, "v")
+		pressPrompt(p, "end")
+		assert.Positive(t, p.detailOffset)
+		pressPrompt(p, "esc")
+		pressPrompt(p, "a")
+		assert.Zero(t, p.detailOffset)
+		assert.Equal(t, plain, ansi.Strip(p.View().Content))
+	}
+	pressPrompt(p, "down")
+	plain := ansi.Strip(p.View().Content)
+	assert.Contains(t, plain, "2/2")
+	assert.NotContains(t, plain, "gate,edge")
+	pressPrompt(p, "/")
+	assert.Contains(t, ansi.Strip(p.View().Content), "F3 全部配置")
+	pressPrompt(p, "f3")
+	assert.Contains(t, ansi.Strip(p.View().Content), "Port（默认）")
+	assert.Contains(t, ansi.Strip(p.View().Content), "F3 仅已配置")
+}
+
 func TestPromptHomeActionsFollowState(t *testing.T) {
 	p := newSSHPrompt(promptTestHosts(), "")
 	p.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
@@ -176,8 +212,12 @@ func TestPromptHomeActionsFollowState(t *testing.T) {
 	pressPrompt(p, "down")
 	pressPrompt(p, "v")
 	assert.Contains(t, view(), "admin@db.example.com:2222")
-	assert.Contains(t, view(), "Esc 列表")
+	assert.Contains(t, view(), "v/Esc 列表")
 	pressPrompt(p, "/")
+	pressPrompt(p, "f2")
+	assert.Contains(t, view(), "Esc 列表")
+	assert.NotContains(t, view(), "v/Esc 列表")
+	pressPrompt(p, "esc")
 	assert.Contains(t, view(), "Enter 锁定筛选")
 	assert.NotContains(t, view(), "Enter  连接")
 	pressPrompt(p, strings.Repeat("生产环境", 20)+"测试")
@@ -189,6 +229,31 @@ func TestPromptHomeActionsFollowState(t *testing.T) {
 	pressPrompt(p, "ctrl+e")
 	assert.Contains(t, view(), "开发环境")
 	assert.Contains(t, view(), "↵ 连接")
+}
+
+func TestPromptStatusRightAligned(t *testing.T) {
+	p := newSSHPrompt(promptTestHosts(), "")
+	for _, notice := range []string{"已保存：开发环境", "已取消，配置未保存", "已删除：数据库", "已保存主机顺序：开发环境", "打开配置失败：只读"} {
+		p.notice = notice
+		lines := strings.Split(ansi.Strip(p.View().Content), "\n")
+		status := lines[len(lines)-2]
+		assert.True(t, strings.HasPrefix(status, "PgUp/Dn 调序"), status)
+		assert.True(t, strings.HasSuffix(status, notice), status)
+		assert.True(t, strings.HasSuffix(lines[len(lines)-1], "1/3"))
+	}
+
+	p.Update(tea.WindowSizeMsg{Width: 16, Height: 10})
+	lines := strings.Split(ansi.Strip(p.View().Content), "\n")
+	assert.Equal(t, " 打开配置失败：…", lines[len(lines)-2])
+
+	p.Update(tea.WindowSizeMsg{Width: 40, Height: 4})
+	lines = strings.Split(ansi.Strip(p.View().Content), "\n")
+	assert.True(t, strings.HasSuffix(lines[3], p.notice))
+
+	p = newSSHPrompt(promptTestHosts(), "生产")
+	pressPrompt(p, "/")
+	lines = strings.Split(ansi.Strip(p.View().Content), "\n")
+	assert.True(t, strings.HasSuffix(lines[len(lines)-2], "已锁定  生产"))
 }
 
 func TestPromptNavigationAndResize(t *testing.T) {
@@ -229,6 +294,78 @@ func TestPromptLabeledHostsStayFlat(t *testing.T) {
 	assert.Equal(t, "开发环境", p.currentHost().Alias)
 	assert.NotNil(t, pressPrompt(p, "enter"))
 	assert.Equal(t, "开发环境", p.selected.Alias)
+}
+
+func TestPromptPanelBorders(t *testing.T) {
+	p, _ := editorTestPrompt(t, "Host 开发环境\n HostName dev.example.com\n")
+	checkPlain := func(split bool, bottom int) {
+		t.Helper()
+		lines := strings.Split(ansi.Strip(p.View().Content), "\n")
+		require.Len(t, lines, p.height)
+		top, base := lines[1], lines[bottom]
+		require.True(t, strings.HasPrefix(top, "┌─") && strings.HasSuffix(top, "─┐"), top)
+		require.True(t, strings.HasPrefix(base, "└─") && strings.HasSuffix(base, "─┘"), base)
+		left, _, hasJoint := strings.Cut(top, "┬")
+		require.Equal(t, split, hasJoint)
+		require.Equal(t, strings.NewReplacer("┌", "└", "┬", "┴", "┐", "┘").Replace(top), base)
+		for _, line := range lines[2:bottom] {
+			require.Equal(t, p.width, ansi.StringWidth(line))
+			require.True(t, strings.HasPrefix(line, "│") && strings.HasSuffix(line, "│"), line)
+			if split {
+				col := ansi.StringWidth(left)
+				require.Equal(t, "│", ansi.Cut(line, col, col+1))
+			}
+		}
+	}
+	checkFocus := func(detail bool) {
+		t.Helper()
+		if p.width < 76 {
+			checkPlain(false, 21)
+			return
+		}
+		lines := strings.Split(p.View().Content, "\n")
+		require.Len(t, lines, p.height)
+		left, _ := p.panelWidths()
+		col := left + 2
+		top, base, sides := "┏━┱─┐", "┗━┹─┘", "┃┃│"
+		if detail {
+			top, base, sides = "┌─┲━┓", "└─┺━┛", "│┃┃"
+		}
+		checkEdge := func(row, pattern string) {
+			t.Helper()
+			r := []rune(pattern)
+			want := string(r[0]) + strings.Repeat(string(r[1]), col-1) + string(r[2]) +
+				strings.Repeat(string(r[3]), p.width-col-2) + string(r[4])
+			require.Equal(t, want, ansi.Strip(row))
+			require.Contains(t, row, "\033["+promptAccent+"m")
+			require.Contains(t, row, "\033["+promptRule+"m")
+		}
+		checkEdge(lines[1], top)
+		checkEdge(lines[21], base)
+		for _, row := range lines[2:21] {
+			plain := ansi.Strip(row)
+			require.Equal(t, p.width, ansi.StringWidth(plain))
+			require.Equal(t, sides, ansi.Cut(plain, 0, 1)+ansi.Cut(plain, col, col+1)+ansi.Cut(plain, p.width-1, p.width))
+			require.Contains(t, row, "\033["+promptAccent+"m┃")
+			require.Contains(t, row, "\033["+promptAccent+"m ┃ ")
+			require.Contains(t, row, "\033["+promptRule+"m│")
+		}
+	}
+	for _, width := range []int{40, 72, 76, 81, 110} {
+		p.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+		header := strings.Split(p.View().Content, "\n")[0]
+		checkFocus(false)
+		pressPrompt(p, "v")
+		require.Equal(t, header, strings.Split(p.View().Content, "\n")[0])
+		checkFocus(true)
+		pressPrompt(p, "esc")
+		pressPrompt(p, "?")
+		checkPlain(false, 21)
+		pressPrompt(p, "esc")
+		pressPrompt(p, "e")
+		checkPlain(width >= 72, 19)
+		pressPrompt(p, "esc")
+	}
 }
 
 func TestPromptResponsiveChineseLayout(t *testing.T) {
@@ -328,6 +465,7 @@ func TestPromptDetailsScrolling(t *testing.T) {
 	require.Greater(t, len(lines), p.pageSize())
 	pressPrompt(p, "v")
 	assert.True(t, p.detailFocus)
+	assert.Contains(t, ansi.Strip(p.View().Content), "v/Esc 列表")
 	pressPrompt(p, "right")
 	assert.Equal(t, p.pageSize(), p.detailOffset)
 	assert.Equal(t, "开发环境", p.currentHost().Alias)
@@ -354,6 +492,7 @@ func TestPromptDetailsScrolling(t *testing.T) {
 	assert.Contains(t, ansi.Strip(p.View().Content), "数据库")
 	pressPrompt(p, "v")
 	assert.False(t, p.detailFocus)
+	assert.Contains(t, ansi.Strip(p.View().Content), "v 详情")
 	assert.Contains(t, ansi.Strip(p.View().Content), "主机名称")
 }
 

@@ -47,9 +47,16 @@ func background(args *sshArgs, dest string) (bool, error) {
 		return false, nil
 	}
 
-	newArgs, err := replaceOrAppendDest(os.Args, args.Destination, dest)
-	if err != nil {
-		return true, err
+	var newArgs []string
+	if args.selectedAlias {
+		// Carry the selection separately, just like foreground prompt sessions.
+		newArgs = append([]string{os.Args[0], sessionProcessArg, dest}, os.Args[1:]...)
+	} else {
+		var err error
+		newArgs, err = replaceOrAppendDest(os.Args, args.Destination, dest)
+		if err != nil {
+			return true, err
+		}
 	}
 	exePath := getExePath(newArgs[0])
 
@@ -187,7 +194,7 @@ func runSSH(args *sshArgs, dest string) (int, error) {
 			return 0, nil
 		}
 	}
-	args.Destination, args.originalDest = dest, dest
+	args.Destination = dest
 	return sshStart(args)
 }
 
@@ -273,6 +280,7 @@ func TsshMain(argv []string) int {
 
 	if sessionProcess {
 		args.sessionProcess = true
+		args.selectedAlias = selectedDest != ""
 		dest := selectedDest
 		if dest == "" {
 			dest = args.Destination
@@ -321,6 +329,7 @@ func TsshMain(argv []string) int {
 		}
 		var code int
 		if args.Background {
+			args.selectedAlias = true
 			code, err = runSSH(&args, dest)
 			return code
 		}
@@ -469,7 +478,7 @@ func execLocalCommand(param *sshParam) {
 		warning("expand LocalCommand [%s] failed: %v", localCmd, err)
 		return
 	}
-	resolvedCmd := resolveHomeDir(expandedCmd)
+	resolvedCmd := param.args.settings().resolveHomeDir(expandedCmd)
 	debug("exec local command: %s", resolvedCmd)
 
 	argv, err := splitCommandLine(resolvedCmd)
@@ -518,15 +527,17 @@ func openSession(sshConn *sshConnection) (err error) {
 		return err
 	}
 
-	// pty is not needed if not tty in terminal
-	if !isTerminal || !sshConn.tty {
+	if !sshConn.tty {
 		return nil
 	}
 
-	// request pty
-	width, height, err := getTerminalSize()
-	if err != nil {
-		return fmt.Errorf("get terminal size for [%s] failed: %v", sshConn.param.args.Destination, err)
+	// Forced PTYs also work with redirected stdin, which has no window size.
+	width, height := 80, 24
+	if isTerminal {
+		width, height, err = getTerminalSize()
+		if err != nil {
+			return fmt.Errorf("get terminal size for [%s] failed: %v", sshConn.param.args.Destination, err)
+		}
 	}
 	if err := sshConn.session.RequestPty(term, height, width, ssh.TerminalModes{}); err != nil {
 		return fmt.Errorf("request pty for [%s] failed: %v", sshConn.param.args.Destination, err)

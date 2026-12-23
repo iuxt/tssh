@@ -34,6 +34,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/mattn/go-isatty"
 )
 
 var pauseOutput atomic.Bool
@@ -52,12 +54,19 @@ func writeAll(dst io.Writer, data []byte) error {
 	return nil
 }
 
+// Only native Windows consoles need text-mode newline translation.
+func isConsoleStream(stream any) bool {
+	f, ok := stream.(*os.File)
+	return ok && isatty.IsTerminal(f.Fd())
+}
+
 func forwardInput(reader io.Reader, writer io.WriteCloser, win bool, escapeChar byte, escapeTime time.Duration, sshConn *sshConnection) {
 	defer func() {
 		_ = writer.Close()
 		debug("ssh session stdin forward completed")
 	}()
 
+	consoleText := win && !sshConn.tty && isConsoleStream(reader)
 	var enterPressedFlag bool
 	var enterPressedTime time.Time
 
@@ -87,7 +96,7 @@ func forwardInput(reader io.Reader, writer io.WriteCloser, win bool, escapeChar 
 			}
 
 			buf := buffer[:n]
-			if win && !sshConn.tty {
+			if consoleText {
 				buf = bytes.ReplaceAll(buf, []byte("\r\n"), []byte("\n"))
 			}
 			if err := writeAll(writer, buf); err != nil {
@@ -112,6 +121,7 @@ func forwardInput(reader io.Reader, writer io.WriteCloser, win bool, escapeChar 
 }
 
 func forwardOutput(reader io.Reader, writer io.WriteCloser, win, tty bool) {
+	consoleText := win && !tty && isConsoleStream(writer)
 	// Don't close os.Stdout and os.Stderr here.
 	// There may be some debugging message that needs to be output.
 	// The process is about to exit, so let the operating system close os.Stdout and os.Stderr.
@@ -123,7 +133,7 @@ func forwardOutput(reader io.Reader, writer io.WriteCloser, win, tty bool) {
 		}
 		if n > 0 {
 			buf := buffer[:n]
-			if win && !tty {
+			if consoleText {
 				buf = bytes.ReplaceAll(buf, []byte("\n"), []byte("\r\n"))
 			}
 			if err := writeAll(writer, buf); err != nil {

@@ -98,7 +98,7 @@ func promptExtendedKey(key string) bool {
 
 func promptSecretKey(key string) bool {
 	key = strings.ToLower(key)
-	if strings.HasPrefix(key, "enc") || strings.HasPrefix(key, "questionanswer") || strings.HasPrefix(key, "totpsecret") ||
+	if strings.HasPrefix(key, "otpcommand") || strings.HasPrefix(key, "enc") || strings.HasPrefix(key, "questionanswer") || strings.HasPrefix(key, "totpsecret") ||
 		strings.Contains(key, "passphrase") || key == "password" || key == "passwordcommand" {
 		return true
 	}
@@ -107,7 +107,7 @@ func promptSecretKey(key string) bool {
 	}
 	// Answers can also use a hex-encoded question as their configuration key.
 	for _, prefix := range []string{"", "totp", "otp"} {
-		candidate := strings.TrimPrefix(key, prefix)
+		candidate := strings.TrimSuffix(strings.TrimPrefix(key, prefix), "command")
 		if len(candidate) > 0 {
 			if _, err := hex.DecodeString(candidate); err == nil {
 				return true

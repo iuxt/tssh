@@ -105,6 +105,8 @@ func listenOnLocalTCP(gateway bool, addr *string, port, name string, unlinkUnix 
 		}
 
 		if network == "unix" {
+			// Only newFileUnlinker may remove the path, after checking its identity.
+			listener.(*net.UnixListener).SetUnlinkOnClose(false)
 			mode := os.FileMode(0666) &^ os.FileMode(bindMask)
 			if err := os.Chmod(address, mode); err != nil {
 				warning("%s chmod unix socket [%s] to %#o failed: %v", name, address, mode, err)

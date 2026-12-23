@@ -174,11 +174,16 @@ func (t *trzszTransfer) sendPrefixHash(file *os.File, srcFile *sourceFile, tgtFi
 		}
 	}
 
+	size := min(srcFile.Size, tgtFile.Size)
+	// An empty source has no prefix blocks to acknowledge. The receiver
+	// still needs the end marker before it can truncate the old file.
+	if size == 0 {
+		return 0, t.sendHash(&prefixHash{Over: true})
+	}
 	var stopNow atomic.Bool
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 
-	size := min(srcFile.Size, tgtFile.Size)
 	wg := t.pipelineSendHash(ctx, cancel, &stopNow, file, size)
 	matchChan := t.pipelineRecvHashAck(ctx, cancel, size, progress)
 

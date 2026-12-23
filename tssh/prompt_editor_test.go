@@ -573,45 +573,73 @@ func TestPromptEditorAlignedColumnsAndFocus(t *testing.T) {
 				p.editor.focus, p.editor.caret = focus, len([]rune(p.editor.values[focus]))
 				lines := strings.Split(ansi.Strip(p.editorView().Content), "\n")
 				require.Len(t, lines, size[1])
-				column, foundFocus := -1, false
 				for _, line := range lines {
 					assert.Equal(t, size[0], ansi.StringWidth(line))
-					if !strings.HasPrefix(strings.TrimSpace(line), "│") {
-						continue
+				}
+				form := lines[2 : len(lines)-editorFooterRows]
+				valueCol := ansi.StringWidth(strings.SplitN(form[0], "当前值", 2)[0])
+				require.Contains(t, form[0], "当前值")
+				assert.Contains(t, strings.Join(form, "\n"), field.group)
+				foundFocus := false
+				for _, line := range form[1:] {
+					if size[0] >= 72 {
+						require.Contains(t, line, " │ ")
 					}
-					assert.True(t, strings.HasSuffix(strings.TrimSpace(line), "│"))
-					if strings.Count(line, "│") < 3 {
-						continue
-					}
-					before, _, ok := strings.Cut(strings.TrimLeft(line, " "), " │ ")
-					if !ok {
-						continue
-					}
-					if column < 0 {
-						column = ansi.StringWidth(before)
-					}
-					require.Equal(t, column, ansi.StringWidth(before), "labels must align across groups")
-					if strings.Contains(before, "› "+field.label) {
+					if strings.Contains(line, "› "+field.label) {
 						foundFocus = true
+						value := ansi.TruncateLeft(line, valueCol, "")
 						if field.forward != 0 {
-							assert.Contains(t, line, "↵", "forwarding fields open the rule editor")
+							assert.Contains(t, value, "↵", "forwarding fields open the rule editor")
+						} else if p.editor.values[focus] == "" {
+							assert.True(t, strings.HasPrefix(value, "▏"), "align value with heading for %s at %v", field.key, size)
 						} else {
-							assert.Contains(t, line, "▏", "focused input must retain its caret")
-						}
-						if size[0] >= 96 {
-							assert.Contains(t, line, field.key)
+							assert.True(t, strings.HasPrefix(value, p.editor.values[focus]+"▏"))
 						}
 					}
 				}
 				require.True(t, foundFocus, "focused field %s must remain in the viewport at %v", field.key, size)
-				assert.Contains(t, strings.Join(lines[4:len(lines)-6], "\n"), field.group)
-				assert.Contains(t, lines[len(lines)-2], "Ctrl+S 保存")
-				assert.Contains(t, lines[len(lines)-2], "Esc 取消")
+				assert.NotContains(t, strings.Join(form, "\n"), field.key)
+				assert.Contains(t, strings.Join(lines[len(lines)-editorFooterRows:], "\n"), field.key+"  ")
+				assert.Contains(t, lines[len(lines)-1], "Ctrl+S 保存")
+				assert.Contains(t, lines[len(lines)-1], "Esc 取消")
 			}
 		}
 		p.editor.err = "请输入有效的 SSH 端口"
 		assert.Contains(t, ansi.Strip(p.editorView().Content), p.editor.err)
 	}
+}
+
+func TestPromptEditorDirectiveFollowsFocus(t *testing.T) {
+	p, _ := editorTestPrompt(t, "Host web\n HostName 10.0.0.1\n PasswordCommand secret-helper\n")
+	pressPrompt(p, "e")
+	pressPrompt(p, "tab")
+	for _, size := range [][2]int{{120, 24}, {40, 12}, {60, 8}} {
+		p.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		view := ansi.Strip(p.View().Content)
+		require.Equal(t, 1, strings.Count(view, "HostName"))
+		assert.NotContains(t, view, "SSH 指令")
+		assert.Contains(t, view, "HostName  填写 IP 地址或域名")
+		assert.Greater(t, strings.Index(view, "HostName"), strings.Index(view, "10.0.0.1"))
+	}
+	p.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	pressPrompt(p, "2")
+	view := ansi.Strip(p.View().Content)
+	assert.Contains(t, view, "*› 主机地址")
+	assert.Contains(t, view, "原值  10.0.0.1")
+	pressPrompt(p, "down")
+	view = ansi.Strip(p.View().Content)
+	assert.Contains(t, view, "User  例如")
+	assert.NotContains(t, view, "HostName")
+	pressPrompt(p, "pgdown")
+	assert.Contains(t, ansi.Strip(p.View().Content), "IdentityFile  ")
+	setEditorField(t, p.editor, "PasswordCommand", "replacement-helper")
+	view = ansi.Strip(p.View().Content)
+	assert.Contains(t, view, "PasswordCommand  ")
+	assert.NotContains(t, view, "secret-helper")
+	assert.NotContains(t, view, "replacement-helper")
+	assert.NotContains(t, view, "原值")
+	pressPrompt(p, "f5")
+	assert.Contains(t, ansi.Strip(p.View().Content), "LocalForward  ")
 }
 
 func TestPromptEditorCaretVisibleWithLongUnicodeValues(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -16,6 +17,7 @@ import (
 // relying on private x/crypto APIs or wrapping individual authentication methods.
 type handshakeTimeoutConn struct {
 	net.Conn
+	lastRead  *atomic.Int64
 	mu        sync.Mutex
 	timer     *time.Timer
 	remaining time.Duration
@@ -129,14 +131,16 @@ func (c *handshakeTimeoutConn) observe(data []byte) {
 func (c *handshakeTimeoutConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
-		lastServerAliveTime.Store(time.Now().UnixMilli())
+		if c.lastRead != nil {
+			c.lastRead.Store(time.Now().UnixMilli())
+		}
 		c.observe(p[:n])
 	}
 	return n, err
 }
 
-func newClientConnWithTimeout(conn net.Conn, addr string, config *ssh.ClientConfig) (ssh.Conn, <-chan ssh.NewChannel, <-chan *ssh.Request, error) {
-	c := &handshakeTimeoutConn{Conn: conn, remaining: config.Timeout, finished: config.Timeout <= 0}
+func newClientConnWithTimeout(conn net.Conn, addr string, config *ssh.ClientConfig, lastRead *atomic.Int64) (ssh.Conn, <-chan ssh.NewChannel, <-chan *ssh.Request, error) {
+	c := &handshakeTimeoutConn{Conn: conn, lastRead: lastRead, remaining: config.Timeout, finished: config.Timeout <= 0}
 	if config.Timeout > 0 {
 		c.mu.Lock()
 		c.armLocked()

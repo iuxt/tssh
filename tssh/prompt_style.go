@@ -27,6 +27,7 @@ package tssh
 import (
 	"fmt"
 	"net"
+	"path/filepath"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -34,9 +35,12 @@ import (
 )
 
 const (
-	promptAccent   = "1;36"
-	promptMuted    = "2"
-	promptActive   = "1;30;46"
+	promptAccent   = "1;38;2;166;209;137"
+	promptMuted    = "38;2;170;178;206"
+	promptActive   = "1;38;2;48;52;70;48;2;166;209;137"
+	promptSurface  = "38;2;212;219;245;48;2;41;44;60"
+	promptBar      = "38;2;170;178;206;48;2;35;38;52"
+	promptRule     = "38;2;143;155;188"
 	promptPanelGap = 3
 )
 
@@ -44,19 +48,46 @@ func promptColor(code, value string) string {
 	if value == "" {
 		return ""
 	}
+	if isRunningOnOldWindows.Load() {
+		switch code {
+		case promptActive:
+			code = "1;30;42"
+		case promptAccent:
+			code = "1;32"
+		case promptMuted:
+			code = "2"
+		case promptRule:
+			code = "37"
+		}
+	}
 	return "\033[" + code + "m" + value + "\033[0m"
 }
 
-func promptPanelTitle(value, position string, width int, focused bool) string {
-	label := "○ " + value
-	if focused {
-		label = promptColor(promptAccent, "● "+value)
+// Reapply the row's base colors after inline styles without changing the
+// terminal's palette or its background outside the alternate screen.
+func promptSurfaceLine(text string, width int, bar bool) string {
+	code := promptSurface
+	if bar {
+		code = promptBar
 	}
-	return promptLineWithStatus(label, position, width)
+	line := fitPromptText(text, width)
+	if isRunningOnOldWindows.Load() {
+		return line
+	}
+	return promptColor(code, strings.ReplaceAll(line, "\033[0m", "\033[0;"+code+"m"))
+}
+
+func (p *sshPrompt) displayPath(path string) string {
+	if p.config != nil && p.config.home != "" {
+		if rel, ok := strings.CutPrefix(path, p.config.home+string(filepath.Separator)); ok {
+			return "~/" + filepath.ToSlash(rel)
+		}
+	}
+	return path
 }
 
 func promptShortcut(key, label string) string {
-	return promptColor("1", key) + promptColor(promptMuted, " "+label)
+	return promptColor(promptAccent, key) + promptColor(promptMuted, " "+label)
 }
 
 func fitPromptText(value string, width int) string {
@@ -110,6 +141,17 @@ func promptHostColumns(name, address string, width int) string {
 		fitPromptText(truncatePromptMiddle(address, addressWidth), addressWidth)
 }
 
+func (entry promptConfigEntry) label() string {
+	label := entry.key
+	if strings.EqualFold(label, "Compression") {
+		label += "（仅 OpenSSH 主连接）"
+	}
+	if entry.source != "" {
+		label += "（" + entry.source + "）"
+	}
+	return label
+}
+
 func promptDetails(entries []promptConfigEntry, width int) []string {
 	if width <= 0 {
 		return nil
@@ -120,20 +162,14 @@ func promptDetails(entries []promptConfigEntry, width int) []string {
 	var lines []string
 	labelWidth := 0
 	for _, entry := range entries {
-		label := entry.key
-		if entry.source != "" {
-			label += "（" + entry.source + "）"
-		}
+		label := entry.label()
 		labelWidth = max(labelWidth, min(ansi.StringWidth(label), width/2))
 	}
 	for _, entry := range entries {
-		label := entry.key
-		if entry.source != "" {
-			label += "（" + entry.source + "）"
-		}
+		label := entry.label()
 		// Keep short values in aligned columns; long and multiline values still
 		// wrap in full beneath their labels so scrolling can reach every byte.
-		if width >= 40 && ansi.StringWidth(label) <= labelWidth && !strings.Contains(entry.value, "\n") &&
+		if ansi.StringWidth(label) <= labelWidth && !strings.Contains(entry.value, "\n") &&
 			ansi.StringWidth(entry.value) <= width-labelWidth-2 {
 			lines = append(lines, promptColor(promptMuted, fitPromptText(label, labelWidth))+"  "+entry.value)
 			continue
@@ -149,12 +185,68 @@ func promptDetails(entries []promptConfigEntry, width int) []string {
 	return lines
 }
 
+// The header and shortcut bar sit outside the frame. Split is the content
+// width to the left of " │ ", or zero for a single pane.
+func promptFrame(body []string, width, split int) []string {
+	inner := width - 2
+	edge := func(left, joint, right string) string {
+		if split == 0 {
+			return promptColor(promptRule, left+strings.Repeat("─", inner)+right)
+		}
+		line := strings.Repeat("─", split+1) + joint + strings.Repeat("─", inner-split-2)
+		return promptColor(promptRule, left+line+right)
+	}
+	side := promptColor(promptRule, "│")
+	return promptFrameRows(body, inner, edge("┌", "┬", "┐"), edge("└", "┴", "┘"), side, side)
+}
+
+func (p *sshPrompt) promptPanelFrame(body []string, width int) []string {
+	left, right := p.panelWidths()
+	if right == 0 || p.showShortcuts {
+		return promptFrame(body, width, 0)
+	}
+
+	// The shared divider is always a heavy edge of the focused panel.
+	// Each horizontal run includes one space beside the divider.
+	thin, bold := promptColor(promptRule, "│"), promptColor(promptAccent, "┃")
+	if p.detailFocus {
+		list, detail := strings.Repeat("─", left+1), strings.Repeat("━", right+1)
+		top := promptColor(promptRule, "┌"+list) + promptColor(promptAccent, "┲"+detail+"┓")
+		base := promptColor(promptRule, "└"+list) + promptColor(promptAccent, "┺"+detail+"┛")
+		return promptFrameRows(body, width-2, top, base, thin, bold)
+	}
+	list, detail := strings.Repeat("━", left+1), strings.Repeat("─", right+1)
+	top := promptColor(promptAccent, "┏"+list+"┱") + promptColor(promptRule, detail+"┐")
+	base := promptColor(promptAccent, "┗"+list+"┹") + promptColor(promptRule, detail+"┘")
+	return promptFrameRows(body, width-2, top, base, bold, thin)
+}
+
+func promptFrameRows(body []string, inner int, top, base, left, right string) []string {
+	lines := make([]string, 0, len(body)+2)
+	lines = append(lines, top)
+	for _, row := range body {
+		lines = append(lines, left+fitPromptText(row, inner)+right)
+	}
+	return append(lines, base)
+}
+
+func (p *sshPrompt) framed() bool {
+	return p.width >= 4 && p.height >= promptChromeRows+1
+}
+
+func (p *sshPrompt) bodyWidth() int {
+	if p.framed() {
+		return p.width - 2
+	}
+	return max(1, p.width)
+}
+
 func (p *sshPrompt) panelWidths() (int, int) {
-	width := max(1, p.width)
-	if width < 76 {
+	width := p.bodyWidth()
+	if p.width < 76 {
 		return width, 0
 	}
-	left := (width - promptPanelGap) * 55 / 100
+	left := (width - promptPanelGap) * 52 / 100
 	return left, width - left - promptPanelGap
 }
 
@@ -179,7 +271,7 @@ func (p *sshPrompt) detailLines() []string {
 	}
 	_, width := p.panelWidths()
 	if width == 0 && p.detailFocus {
-		width = max(1, p.width)
+		width = p.bodyWidth()
 	}
 	return promptDetails(entries, width)
 }
@@ -199,8 +291,8 @@ func promptHelp(width int) []string {
 		"切换选项  yes / no 字段按空格切换；主机密钥检查与终端分配按空格循环可选值；Ctrl+U 恢复继承",
 		"端口转发  表单中按 F5 跳到转发分组，Enter 管理规则；规则页内 Ctrl+N 添加，Ctrl+D 删除",
 		"私钥配置  Ctrl+N 添加一行，也可粘贴多行；留空使用继承值或默认值",
-		"切换面板  v / V 切换左右面板；亮色 ● 标题表示当前操作区域，另一侧显示 ○；窄屏时切换列表 / 详情页",
-		"全部配置  a / A 切换已配置项 / 全部配置；默认只显示已配置项",
+		"切换面板  v / V 切换主机列表与配置详情；窄屏时切换列表 / 详情页",
+		"全部配置  a / A 或 F3 切换已配置项和全部配置（含默认值）；搜索时用 F3",
 		"滚动详情  切到详情后，↑↓ 滚动、←→ / PageUp / PageDown 翻页、Home / End 首尾，Esc 返回",
 		"配置来源  配置 / 扩展配置表示已填写的值；全部配置还包含程序默认值和未设置的字段",
 		"退出界面  Ctrl+C / Ctrl+Q；浏览时也可按 q / Q",
@@ -215,15 +307,22 @@ func promptHelp(width int) []string {
 }
 
 func (p *sshPrompt) promptHeading(width int) string {
-	title := promptColor(promptActive, " tssh ") + promptColor("1", "  主机连接")
-	if width >= 56 {
-		title += promptColor(promptMuted, "  v"+kTsshVersion)
+	if width < 30 {
+		return p.searchLine(width)
 	}
-	count := fmt.Sprintf("%d 台主机", len(p.hosts))
-	if len(p.visible) != len(p.hosts) {
-		count = fmt.Sprintf("%d / %d 台主机", len(p.visible), len(p.hosts))
+	title := promptColor(promptAccent, " tssh") + "  "
+	search := p.searchLine(width - ansi.StringWidth(title))
+	if p.showShortcuts {
+		search = "帮助"
 	}
-	return promptLineWithStatus(title, count, width)
+	path := ""
+	if p.config != nil {
+		path = p.displayPath(p.config.configPath)
+	}
+	if space := width - ansi.StringWidth(title+search) - 3; space >= 14 && path != "" {
+		return promptLineWithStatus(title+search, truncatePromptMiddle(path, space)+" ", width)
+	}
+	return title + search
 }
 
 func (p *sshPrompt) searchLine(width int) string {
@@ -246,7 +345,7 @@ func (p *sshPrompt) searchLine(width int) string {
 	}
 	key := promptColor(promptAccent, "/") + "  "
 	if p.keywords == "" {
-		return key + "搜索别名、地址或分组标签"
+		return key + promptColor(promptMuted, "搜索别名、地址或标签")
 	}
 	label := key + "筛选  "
 	clear := "Ctrl+E 清空"
@@ -258,14 +357,22 @@ func (p *sshPrompt) searchLine(width int) string {
 	return promptLineWithStatus(filter, clear, width)
 }
 
-func (p *sshPrompt) promptStatus(width int) string {
-	if p.notice != "" {
-		return p.notice
-	}
+func (p *sshPrompt) promptStatus() string {
 	if p.search && p.keywords != "" {
 		return promptColor(promptMuted, "已锁定  "+p.keywords)
 	}
-	return promptColor(promptMuted, strings.Repeat("─", width))
+	if p.showShortcuts {
+		return ""
+	}
+	return p.notice
+}
+
+func promptStatusLine(actions, status string, width int) string {
+	if status == "" {
+		return actions
+	}
+	status = ansi.Truncate(status, width, "…")
+	return fitPromptText(actions, width-ansi.StringWidth(status)) + status
 }
 
 func (p *sshPrompt) promptHostRow(index, width int) string {
@@ -298,11 +405,7 @@ func (p *sshPrompt) promptHostRow(index, width int) string {
 	return promptColor(promptActive, fitPromptText(promptCursorIcon, 2)+" "+columns)
 }
 
-func (p *sshPrompt) promptTarget(width int) string {
-	host := p.currentHost()
-	if host == nil {
-		return ""
-	}
+func promptAddress(host *sshHost) string {
 	address, port := host.Host, host.Port
 	if address == "" {
 		address = host.Alias
@@ -313,15 +416,19 @@ func (p *sshPrompt) promptTarget(width int) string {
 	if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
 		address = address[1 : len(address)-1]
 	}
-	target := net.JoinHostPort(address, port)
+	return net.JoinHostPort(address, port)
+}
+
+func (p *sshPrompt) promptTarget(width int) string {
+	host := p.currentHost()
+	if host == nil {
+		return ""
+	}
+	target := promptAddress(host)
 	if host.User != "" {
 		target = host.User + "@" + target
 	}
-	label := "目标  "
-	if width < 16 {
-		label = ""
-	}
-	return promptColor(promptMuted, label) + promptColor("1", truncatePromptMiddle(target, width-ansi.StringWidth(label)))
+	return promptColor("1", truncatePromptMiddle(target, width))
 }
 
 func (p *sshPrompt) promptBody(width, rows int) []string {
@@ -329,11 +436,8 @@ func (p *sshPrompt) promptBody(width, rows int) []string {
 		help := promptHelp(width)
 		start := min(p.helpOffset, max(0, len(help)-rows))
 		end := min(start+rows, len(help))
-		lines := []string{
-			promptPanelTitle("快捷键说明", fmt.Sprintf("%d–%d / %d", start+1, end, len(help)), width, true),
-			"",
-		}
-		lines = append(lines, help[start:end]...)
+		title := promptLineWithStatus(promptColor(promptAccent, "快捷键说明"), fmt.Sprintf("%d–%d / %d", start+1, end, len(help)), width)
+		lines := append([]string{title, ""}, help[start:end]...)
 		return append(lines, make([]string, rows-end+start)...)
 	}
 
@@ -342,6 +446,10 @@ func (p *sshPrompt) promptBody(width, rows int) []string {
 	if !showList {
 		right = width
 	}
+	divider := promptColor(promptRule, " │ ")
+	if p.framed() && showList && right > 0 {
+		divider = promptColor(promptAccent, " ┃ ")
+	}
 	join := func(list, details string) string {
 		if !showList {
 			return details
@@ -349,45 +457,49 @@ func (p *sshPrompt) promptBody(width, rows int) []string {
 		if right == 0 {
 			return list
 		}
-		return fitPromptText(list, left) + promptColor(promptMuted, " │ ") + fitPromptText(details, right)
+		return fitPromptText(list, left) + divider + fitPromptText(details, right)
 	}
 
-	var listTitle, listHeading, detailTitle, detailTarget string
+	var listTitle, detailTitle, detailTarget string
 	listStart := p.cursor / rows * rows
 	if showList {
+		heading := strings.TrimRight("   "+promptHostColumns("主机名称", "地址", left-3), " ")
 		page := ""
 		if len(p.visible) > rows {
 			page = fmt.Sprintf("%d / %d 页", p.cursor/rows+1, (len(p.visible)+rows-1)/rows)
 		}
-		listTitle = promptPanelTitle("主机列表", page, left, !p.detailFocus)
-		listHeading = promptColor(promptMuted, "   "+promptHostColumns("主机名称", "地址", left-3))
+		listTitle = promptLineWithStatus(promptColor(promptMuted, heading), page, left)
 	}
 	var details []string
-	detailStart := 0
 	if right > 0 {
-		details = p.detailLines()
-		detailStart = min(p.detailOffset, max(0, len(details)-rows))
-		title, position := "连接详情", ""
+		title, position, style := "连接详情", "", promptMuted
+		if p.detailFocus {
+			style = promptAccent
+		}
 		if p.currentHost() != nil {
-			title += " · 已配置"
 			if p.showAllConfig {
-				title = "连接详情 · 全部"
-			}
-			if len(details) > rows {
-				position = fmt.Sprintf("%d–%d / %d", detailStart+1, min(detailStart+rows, len(details)), len(details))
+				title += " · 全部"
+			} else {
+				title += " · 已配置"
 			}
 		}
-		detailTitle = promptPanelTitle(title, position, right, p.detailFocus)
 		detailTarget = p.promptTarget(right)
+		details = p.detailLines()
+		if len(details) > rows {
+			start := min(p.detailOffset, len(details)-rows)
+			position = fmt.Sprintf("%d–%d / %d", start+1, start+rows, len(details))
+			details = details[start:]
+		}
+		detailTitle = promptLineWithStatus(promptColor(style, title), position, right)
 	}
-	lines := []string{join(listTitle, detailTitle), join(listHeading, detailTarget)}
+	lines := []string{join(listTitle, detailTitle), join("", detailTarget)}
 	for row := 0; row < rows; row++ {
 		var list, detail string
 		if showList {
 			list = p.promptHostRow(listStart+row, left)
 		}
-		if detailStart+row < len(details) {
-			detail = details[detailStart+row]
+		if row < len(details) {
+			detail = details[row]
 		}
 		lines = append(lines, join(list, detail))
 	}
@@ -397,6 +509,9 @@ func (p *sshPrompt) promptBody(width, rows int) []string {
 func fitPromptActions(width int, actions ...string) string {
 	var line string
 	for _, action := range actions {
+		if action == "" {
+			continue
+		}
 		space := ""
 		if line != "" {
 			space = "  "
@@ -408,22 +523,32 @@ func fitPromptActions(width int, actions ...string) string {
 	return line
 }
 
-func (p *sshPrompt) promptActions(width int) (string, string) {
+func (p *sshPrompt) promptActions(width, secondaryWidth int) (string, string) {
 	help := promptShortcut("?", "帮助")
 	exit := promptShortcut("q", "退出")
 	selectHost := promptShortcut("↑↓", "选择")
 	scroll := promptShortcut("↑↓", "滚动")
 	page := promptShortcut("←→", "翻页")
 	clear := promptShortcut("Ctrl+E", "清空")
-	back := promptShortcut("Esc", "列表")
 	if p.showShortcuts {
 		return fitPromptActions(width, promptShortcut("Esc", "返回"), scroll, page), ""
+	}
+	toggleKey, toggleLabel := "a", "全部配置"
+	if p.search {
+		toggleKey = "F3"
+	}
+	if p.showAllConfig {
+		toggleLabel = "仅已配置"
+	}
+	toggle := ""
+	if _, right := p.panelWidths(); (right > 0 || p.detailFocus) && p.currentHost() != nil {
+		toggle = promptShortcut(toggleKey, toggleLabel)
 	}
 	if p.search {
 		cancel := promptShortcut("Esc", "取消")
 		navigation := selectHost
 		if p.detailFocus {
-			cancel, navigation = back, scroll
+			cancel, navigation = promptShortcut("Esc", "列表"), scroll
 		}
 		primary := []string{cancel, clear}
 		if p.currentHost() != nil {
@@ -433,7 +558,7 @@ func (p *sshPrompt) promptActions(width int) (string, string) {
 			}
 			primary = append([]string{lock}, primary...)
 		}
-		return fitPromptActions(width, primary...), fitPromptActions(width, navigation, help)
+		return fitPromptActions(width, primary...), fitPromptActions(secondaryWidth, navigation, help, toggle)
 	}
 
 	add := promptShortcut("n", "新增")
@@ -441,25 +566,29 @@ func (p *sshPrompt) promptActions(width int) (string, string) {
 		return fitPromptActions(width, promptShortcut("n", "新增主机"), help, exit), ""
 	}
 	if p.currentHost() == nil {
-		return fitPromptActions(width, clear, add, help), fitPromptActions(width, promptShortcut("/", "搜索"), exit)
+		return fitPromptActions(width, clear, add, help), fitPromptActions(secondaryWidth, promptShortcut("/", "搜索"), exit)
 	}
-	connect := promptColor(promptActive, " Enter ") + " 连接"
+	connect := promptShortcut("Enter", " 连接")
 	if width < 36 {
 		connect = promptShortcut("↵", "连接")
 	}
 	edit := promptShortcut("e", "编辑")
-	primary := fitPromptActions(width, connect, add, edit, help)
-	all := promptShortcut("a", "全部")
-	if p.showAllConfig {
-		all = promptShortcut("a", "已配置")
-	}
+	primary := fitPromptActions(width, connect, edit, add, help)
 	if p.detailFocus {
-		return primary, fitPromptActions(width, back, all, scroll, page)
+		back := promptShortcut("v/Esc", "列表")
+		return primary, fitPromptActions(secondaryWidth, back, toggle, scroll, page)
 	}
 	detail := promptShortcut("v", "详情")
 	reorder := promptShortcut("PgUp/Dn", "调序")
 	del := promptShortcut("F6", "删除")
-	return primary, fitPromptActions(width, detail, selectHost, page, exit, reorder, del)
+	if width >= 56 {
+		primary = fitPromptActions(width, connect, edit, add, detail, toggle, promptShortcut("/", "搜索"), help, exit)
+		if p.notice == "" {
+			return primary, ""
+		}
+		return primary, fitPromptActions(secondaryWidth, reorder, del, selectHost, page)
+	}
+	return primary, fitPromptActions(secondaryWidth, detail, selectHost, page, exit, reorder, del)
 }
 
 func (p *sshPrompt) View() tea.View {
@@ -470,30 +599,50 @@ func (p *sshPrompt) View() tea.View {
 		return p.editorView()
 	}
 	width, height := max(1, p.width), max(1, p.height)
-	title, search, status := p.promptHeading(width), p.searchLine(width), p.promptStatus(width)
-	primary, secondary := p.promptActions(width)
-	body := p.promptBody(width, p.pageSize())
+	title, status := p.promptHeading(width), p.promptStatus()
+	secondaryWidth := width
+	if p.framed() && status != "" {
+		secondaryWidth -= ansi.StringWidth(status) + 2
+	}
+	primary, secondary := p.promptActions(width, secondaryWidth)
+	body := p.promptBody(p.bodyWidth(), p.pageSize())
 	lines := make([]string, 0, height)
-	if height >= promptChromeRows+1 {
-		lines = append(lines, title, search, status)
-		lines = append(lines, body...)
-		lines = append(lines, primary, secondary)
+	if p.framed() {
+		lines = append(lines, title)
+		lines = append(lines, p.promptPanelFrame(body, width)...)
+		if !p.showShortcuts {
+			position := fmt.Sprintf("%d/%d", min(p.cursor+1, len(p.visible)), len(p.visible))
+			if len(p.visible) != len(p.hosts) {
+				position += fmt.Sprintf("  共 %d 台", len(p.hosts))
+			}
+			if ansi.StringWidth(primary)+ansi.StringWidth(position)+2 <= width {
+				primary = promptLineWithStatus(primary, position, width)
+			} else {
+				secondary = promptLineWithStatus(secondary, position, secondaryWidth)
+			}
+		}
+		lines = append(lines, promptStatusLine(secondary, status, width), primary)
 	} else {
+		search := p.searchLine(width)
 		// Keep the active task and its main action visible in short terminals.
 		switch {
 		case p.showShortcuts:
 			lines = append(lines, body[0], primary, body[2])
 		case p.search:
-			lines = append(lines, search, primary, body[2], secondary, status, title)
+			lines = append(lines, search, primary, body[2], secondary, title)
 		case p.detailFocus:
-			lines = append(lines, body[0], body[1], secondary, body[2], primary, status, search)
+			lines = append(lines, body[0], body[1], secondary, body[2], primary, search)
 		default:
-			lines = append(lines, body[2], primary, search, secondary, status, title, body[0])
+			lines = append(lines, body[2], primary, search, secondary, title, body[0])
+		}
+		if status != "" && height >= 3 {
+			lines = lines[:min(len(lines), height-1)]
+			lines = append(lines, promptStatusLine("", status, width))
 		}
 	}
 	lines = lines[:min(len(lines), height)]
 	for i := range lines {
-		lines[i] = fitPromptText(lines[i], width)
+		lines[i] = promptSurfaceLine(lines[i], width, height >= promptChromeRows+1 && i == height-1)
 	}
 	content := strings.Join(lines, "\n")
 	if p.deleteDialog != nil {

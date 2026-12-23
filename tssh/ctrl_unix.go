@@ -104,7 +104,7 @@ func (c *controlMaster) handleStdout() <-chan error {
 			if out == "ok" {
 				doneCh <- nil
 			} else {
-				doneCh <- fmt.Errorf("control master stdout invalid: %v", strconv.QuoteToASCII(string(buf[:n])))
+				doneCh <- fmt.Errorf("unexpected output from control master")
 			}
 			return
 		}
@@ -190,7 +190,7 @@ func (c *controlMaster) start(param *sshParam) error {
 
 	defer func() {
 		if !c.exited.Load() {
-			addOnExitFunc(func() { c.quit(exitCh) })
+			param.args.onDisconnect(func() { c.quit(exitCh) })
 		}
 	}()
 
@@ -229,7 +229,7 @@ func (c *controlMaster) quit(exitCh <-chan struct{}) {
 // Ignore only tssh extensions. OpenSSH still validates all options it supports.
 const controlIgnoreUnknown = "GroupLabels,HideHost,Password,PasswordCommand,Passphrase,PassphraseCommand,enc*," +
 	"QuestionAnswer*,Totp*,Otp*,Expect*,CtrlExpect*,Enable*,DragFileUploadCommand," +
-	"DefaultUploadPath,DefaultDownloadPath,ProgressColorPair,SetTerminalTitle,ConsoleEscapeTime,DnsSrvName,Waypipe*"
+	"DefaultUploadPath,DefaultDownloadPath,ProgressColorPair,SetTerminalTitle,ConsoleEscapeTime,TerminalKeepAliveInterval,TerminalKeepAliveChars,DnsSrvName,Waypipe*"
 
 func controlIgnoredOptions(args *sshArgs) string {
 	patterns := []string{controlIgnoreUnknown}
@@ -260,7 +260,7 @@ func controlIgnoredOptions(args *sshArgs) string {
 			}
 		}
 	}
-	collect(userConfig.config)
+	collect(args.settings().config)
 	return strings.Join(patterns, ",")
 }
 
@@ -269,8 +269,8 @@ func controlMasterArgs(param *sshParam) []string {
 		"-oIgnoreUnknown=" + controlIgnoredOptions(param.args),
 		"-oConnectTimeout=" + strconv.Itoa(int(getConnectTimeout(param.args)/time.Second))}
 	configPath := "none"
-	if userConfig != nil && isFileExist(userConfig.configPath) {
-		configPath = userConfig.configPath
+	if cfg := param.args.settings(); cfg != nil && isFileExist(cfg.configPath) {
+		configPath = cfg.configPath
 	}
 	cmdArgs = append(cmdArgs, "-F", configPath, "-oHostName="+param.host, "-l", param.user, "-p", param.port)
 
@@ -325,13 +325,11 @@ func controlMasterArgs(param *sshParam) []string {
 	}
 
 	for key, values := range args.Option.options {
-		switch key {
-		case "remotecommand":
+		if key == "remotecommand" || promptSecretKey(key) {
 			continue
-		default:
-			for _, value := range values {
-				cmdArgs = append(cmdArgs, fmt.Sprintf("-o%s=%s", key, value))
-			}
+		}
+		for _, value := range values {
+			cmdArgs = append(cmdArgs, fmt.Sprintf("-o%s=%s", key, value))
 		}
 	}
 
@@ -345,8 +343,8 @@ func controlMasterArgs(param *sshParam) []string {
 
 func controlConfigContent(args *sshArgs) (string, error) {
 	content := "IgnoreUnknown " + controlIgnoredOptions(args) + "\n"
-	if userConfig != nil && isFileExist(userConfig.configPath) {
-		path, err := filepath.Abs(userConfig.configPath)
+	if cfg := args.settings(); cfg != nil && isFileExist(cfg.configPath) {
+		path, err := filepath.Abs(cfg.configPath)
 		if err != nil {
 			return "", err
 		}
@@ -384,20 +382,22 @@ func startControlMaster(param *sshParam, sshPath string) error {
 		}
 	}
 
-	if enableDebugLogging {
-		debug("control master: %s %s", sshPath, strings.Join(cmdArgs, " "))
-	}
+	param.args.debug("starting control master: %s", sshPath)
 
 	ctrlMaster := &controlMaster{path: sshPath, args: cmdArgs}
 	if err := ctrlMaster.start(param); err != nil {
 		return err
 	}
-	debug("start control master success")
+	param.args.debug("start control master success")
 	return nil
 }
 
-func connectViaControl(param *sshParam) SshClient {
+func connectViaControl(param *sshParam) *sshClientWrapper {
 	args := param.args
+	// OpenSSH would reinterpret a literal user@host alias as a login name.
+	if args.selectedAlias && strings.Contains(args.Destination, "@") {
+		return nil
+	}
 	ctrlMaster := getOptionConfig(args, "ControlMaster")
 	ctrlPath := getOptionConfig(args, "ControlPath")
 
@@ -408,11 +408,11 @@ func connectViaControl(param *sshParam) SshClient {
 
 	sshPath, majorVersion, minorVersion, err := getOpenSSH()
 	if err != nil {
-		warning("can't find openssh program: %v", err)
+		param.args.warning("can't find openssh program: %v", err)
 		return nil
 	}
 	if majorVersion < 0 || minorVersion < 0 {
-		warning("can't get openssh version of %s", sshPath)
+		param.args.warning("can't get openssh version of %s", sshPath)
 		return nil
 	}
 
@@ -422,38 +422,38 @@ func connectViaControl(param *sshParam) SshClient {
 	}
 	socket, err := expandTokens(ctrlPath, param, tokens)
 	if err != nil {
-		warning("expand ControlPath [%s] failed: %v", ctrlPath, err)
+		param.args.warning("expand ControlPath [%s] failed: %v", ctrlPath, err)
 		return nil
 	}
-	socket = resolveHomeDir(socket)
+	socket = param.args.settings().resolveHomeDir(socket)
 
 	switch strings.ToLower(ctrlMaster) {
 	case "yes", "ask", "true":
 		if isFileExist(socket) {
-			warning("control socket [%s] already exists, disabling multiplexing", socket)
+			param.args.warning("control socket [%s] already exists, disabling multiplexing", socket)
 			return nil
 		}
 		fallthrough
 	case "auto", "autoask":
 		if err := startControlMaster(param, sshPath); err != nil {
-			warning("start control master failed: %v", err)
+			param.args.warning("start control master failed: %v", err)
 		}
 	}
 
-	debug("login to [%s] via control path: %s", args.Destination, socket)
+	param.args.debug("login to [%s] via control path: %s", args.Destination, socket)
 
 	conn, err := net.DialTimeout("unix", socket, time.Second)
 	if err != nil {
-		warning("login to [%s] dial control path [%s] failed: %v", args.Destination, socket, err)
+		param.args.warning("login to [%s] dial control path [%s] failed: %v", args.Destination, socket, err)
 		return nil
 	}
 
 	ncc, chans, reqs, err := NewControlClientConn(conn)
 	if err != nil {
-		warning("login to [%s] new conn from control path [%s] failed: %v", args.Destination, socket, err)
+		param.args.warning("login to [%s] new conn from control path [%s] failed: %v", args.Destination, socket, err)
 		return nil
 	}
 
-	debug("login to [%s] via control path [%s] success", args.Destination, socket)
+	param.args.debug("login to [%s] via control path [%s] success", args.Destination, socket)
 	return sshNewClient(ncc, chans, reqs)
 }

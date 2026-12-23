@@ -82,6 +82,9 @@ type sshArgs struct {
 	EncSecret      bool        `arg:"--enc-secret" help:"[tools] encode secret for configuration"`
 	originalDest   string
 	sessionProcess bool
+	selectedAlias  bool
+	library        *loginResources
+	quiet          bool
 }
 
 func (sshArgs) Description() string {

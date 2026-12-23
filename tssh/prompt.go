@@ -40,9 +40,9 @@ var promptSelectedIcon = "✓"
 const (
 	defaultPromptPageSize = 10
 	defaultPromptWidth    = 80
-	promptPanelTop        = 3
+	promptPanelTop        = 2
 	promptBodyTop         = promptPanelTop + 2
-	promptChromeRows      = promptBodyTop + 2
+	promptChromeRows      = promptBodyTop + 3
 )
 
 // sshPrompt owns selection and search state; rendering lives in prompt_style.go.
@@ -118,7 +118,7 @@ func (p *sshPrompt) filterHosts() {
 
 func (p *sshPrompt) move(offset int) {
 	if p.showShortcuts {
-		p.helpOffset = max(0, min(p.helpOffset+offset, len(promptHelp(p.width))-p.pageSize()))
+		p.helpOffset = max(0, min(p.helpOffset+offset, len(promptHelp(p.bodyWidth()))-p.pageSize()))
 		return
 	}
 	if p.detailFocus {
@@ -136,7 +136,7 @@ func (p *sshPrompt) jump(end bool) {
 	if p.showShortcuts {
 		p.helpOffset = 0
 		if end {
-			p.helpOffset = max(0, len(promptHelp(p.width))-p.pageSize())
+			p.helpOffset = max(0, len(promptHelp(p.bodyWidth()))-p.pageSize())
 		}
 	} else if p.detailFocus {
 		p.detailOffset = 0

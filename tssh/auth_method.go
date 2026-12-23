@@ -34,7 +34,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
@@ -171,10 +170,10 @@ func newPassphraseSigner(path string, priKey []byte, err *ssh.PassphraseMissingE
 }
 
 func getSigner(param *sshParam, path string) sshSigner {
-	path = resolveHomeDir(path)
+	path = param.args.settings().resolveHomeDir(path)
 	privateKey, err := os.ReadFile(path)
 	if err != nil {
-		warning("read private key [%s] failed: %v", path, err)
+		param.args.warning("read private key [%s] failed: %v", path, err)
 		return nil
 	}
 	signer, err := parsePrivateKey(privateKey)
@@ -190,44 +189,44 @@ func getSigner(param *sshParam, path string) sshSigner {
 			signer, err = parseSecurityKey(path, skErr)
 		}
 		if err != nil {
-			warning("parse private key [%s] failed: %v", path, err)
+			param.args.warning("parse private key [%s] failed: %v", path, err)
 			return nil
 		}
 	}
 	return newSshSigner(path, nil, signer.PublicKey(), signer)
 }
 
-func appendSignerCerts(path string, signer sshSigner, certFiles []string) []sshSigner {
+func appendSignerCerts(param *sshParam, path string, signer sshSigner, certFiles []string) []sshSigner {
 	signers := []sshSigner{signer}
 
 	tryAddCert := func(certPath string) {
 		if certPath == "" {
 			return
 		}
-		certPath = resolveHomeDir(certPath)
+		certPath = param.args.settings().resolveHomeDir(certPath)
 		if !isFileExist(certPath) {
 			return
 		}
 		certBytes, err := os.ReadFile(certPath)
 		if err != nil {
-			warning("read public cert [%s] failed: %v", certPath, err)
+			param.args.warning("read public cert [%s] failed: %v", certPath, err)
 			return
 		}
 		certKey, _, _, _, err := ssh.ParseAuthorizedKey(certBytes)
 		if err != nil {
-			warning("parse public cert [%s] failed: %v", certPath, err)
+			param.args.warning("parse public cert [%s] failed: %v", certPath, err)
 			return
 		}
 		cert, ok := certKey.(*ssh.Certificate)
 		if !ok {
-			warning("public cert [%s] can't be converted to ssh.Certificate", certPath)
+			param.args.warning("public cert [%s] can't be converted to ssh.Certificate", certPath)
 			return
 		}
 		certSigner, err := ssh.NewCertSigner(cert, signer)
 		if err != nil {
 			// Most commonly: cert doesn't match the private key. That's not fatal if
 			// multiple CertificateFile entries are configured.
-			debug("new cert signer [%s] failed: %v", certPath, err)
+			param.args.debug("new cert signer [%s] failed: %v", certPath, err)
 			return
 		}
 		signers = append(signers, newSshSigner(path, nil, certSigner.PublicKey(), certSigner))
@@ -260,7 +259,7 @@ func readSecret(prompt string) (secret []byte, err error) {
 
 func getPasswordAuthMethod(param *sshParam) ssh.AuthMethod {
 	if strings.ToLower(getOptionConfig(param.args, "PasswordAuthentication")) == "no" {
-		debug("disable auth method: password authentication")
+		param.args.debug("disable auth method: password authentication")
 		return nil
 	}
 
@@ -275,11 +274,11 @@ func getPasswordAuthMethod(param *sshParam) ssh.AuthMethod {
 			}
 			if password != "" {
 				rememberPassword = true
-				debug("trying the password configuration for '%s'", param.args.Destination)
+				param.args.debug("trying the password configuration for '%s'", param.args.Destination)
 				return password, nil
 			}
 		} else if idx == 2 && rememberPassword {
-			warning("the password configuration for '%s' is incorrect", param.args.Destination)
+			param.args.warning("the password configuration for '%s' is incorrect", param.args.Destination)
 		}
 		secret, err := readSecret(fmt.Sprintf("%s@%s's password: ", param.user, param.host))
 		if err != nil {
@@ -291,7 +290,7 @@ func getPasswordAuthMethod(param *sshParam) ssh.AuthMethod {
 
 func readQuestionAnswerConfig(param *sshParam, idx int, question string) string {
 	qhex := hex.EncodeToString([]byte(question))
-	debug("the hex code for question '%s' is %s", question, qhex)
+	param.args.debug("the hex code for question '%s' is %s", question, qhex)
 	if answer := getSecretConfig(param, qhex); answer != "" {
 		return answer
 	}
@@ -309,13 +308,13 @@ func readQuestionAnswerConfig(param *sshParam, idx int, question string) string 
 	}
 
 	qkey := fmt.Sprintf("QuestionAnswer%d", idx)
-	debug("the configuration key for question '%s' is %s", question, qkey)
+	param.args.debug("the configuration key for question '%s' is %s", question, qkey)
 	if answer := getSecretConfig(param, qkey); answer != "" {
 		return answer
 	}
 
 	qsecret := fmt.Sprintf("TotpSecret%d", idx)
-	debug("the totp secret key for question '%s' is %s", question, qsecret)
+	param.args.debug("the totp secret key for question '%s' is %s", question, qsecret)
 	if secret := getSecretConfig(param, qsecret); secret != "" {
 		if answer := getTotpCode(secret); answer != "" {
 			return answer
@@ -323,7 +322,7 @@ func readQuestionAnswerConfig(param *sshParam, idx int, question string) string 
 	}
 
 	qcmd := fmt.Sprintf("OtpCommand%d", idx)
-	debug("the otp command key for question '%s' is %s", question, qcmd)
+	param.args.debug("the otp command key for question '%s' is %s", question, qcmd)
 	if command := getSecretConfig(param, qcmd); command != "" {
 		if answer := getOtpCommandOutput(command, question); answer != "" {
 			return answer
@@ -335,7 +334,7 @@ func readQuestionAnswerConfig(param *sshParam, idx int, question string) string 
 
 func getKeyboardInteractiveAuthMethod(param *sshParam) ssh.AuthMethod {
 	if strings.ToLower(getOptionConfig(param.args, "KbdInteractiveAuthentication")) == "no" {
-		debug("disable auth method: keyboard interactive authentication")
+		param.args.debug("disable auth method: keyboard interactive authentication")
 		return nil
 	}
 
@@ -359,7 +358,7 @@ func getKeyboardInteractiveAuthMethod(param *sshParam) ssh.AuthMethod {
 				} else if _, tried := questionTried[question]; tried {
 					if _, warned := questionWarned[question]; !warned {
 						questionWarned[question] = struct{}{}
-						warning("the question answer configuration of '%s' for '%s' is incorrect", question, param.args.Destination)
+						param.args.warning("the question answer configuration of '%s' for '%s' is incorrect", question, param.args.Destination)
 					}
 				}
 				secret, err := readSecret(fmt.Sprintf("(%s@%s) %s", param.user, param.host, strings.ReplaceAll(question, "\n", "\r\n")))
@@ -372,29 +371,10 @@ func getKeyboardInteractiveAuthMethod(param *sshParam) ssh.AuthMethod {
 		}), 3)
 }
 
-var getDefaultSigners = func() func() []sshSigner {
-	var once sync.Once
-	var signers []sshSigner
-	return func() []sshSigner {
-		once.Do(func() {
-			for _, name := range []string{"id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "identity"} {
-				path := filepath.Join(userHomeDir, ".ssh", name)
-				if !isFileExist(path) {
-					continue
-				}
-				if signer := getSigner(&sshParam{args: &sshArgs{Destination: name}}, path); signer != nil {
-					signers = append(signers, signer)
-				}
-			}
-		})
-		return signers
-	}
-}()
-
 func getPublicKeysAuthMethod(param *sshParam) ssh.AuthMethod {
 	args := param.args
 	if v := strings.ToLower(getOptionConfig(args, "PubkeyAuthentication")); v == "no" || v == "false" {
-		debug("disable auth method: public key authentication")
+		param.args.debug("disable auth method: public key authentication")
 		return nil
 	}
 
@@ -402,7 +382,7 @@ func getPublicKeysAuthMethod(param *sshParam) ssh.AuthMethod {
 	for _, certFile := range getAllOptionConfig(args, "CertificateFile") {
 		expandedCertFile, err := expandTokens(certFile, param, "%CdhijkLlnpru")
 		if err != nil {
-			warning("expand CertificateFile [%s] failed: %v", certFile, err)
+			param.args.warning("expand CertificateFile [%s] failed: %v", certFile, err)
 			continue
 		}
 		certFiles = append(certFiles, expandedCertFile)
@@ -416,7 +396,7 @@ func getPublicKeysAuthMethod(param *sshParam) ssh.AuthMethod {
 			keyBytes := pubKey.Marshal()
 			if !slices.ContainsFunc(addedKeys, func(e []byte) bool { return bytes.Equal(e, keyBytes) }) {
 				if enableDebugLogging {
-					debug("will attempt key: %s %s %s", signer.getPath(), shortKeyType(pubKey.Type()), ssh.FingerprintSHA256(pubKey))
+					param.args.debug("will attempt key: %s %s %s", signer.getPath(), shortKeyType(pubKey.Type()), ssh.FingerprintSHA256(pubKey))
 				}
 				addedKeys = append(addedKeys, keyBytes)
 				pubKeySigners = append(pubKeySigners, signer)
@@ -424,14 +404,14 @@ func getPublicKeysAuthMethod(param *sshParam) ssh.AuthMethod {
 		}
 	}
 	addSignerWithCerts := func(path string, signer sshSigner) {
-		addPubKeySigners(appendSignerCerts(path, signer, certFiles))
+		addPubKeySigners(appendSignerCerts(param, path, signer, certFiles))
 	}
 
 	identities := args.Identity.values
 	for _, identity := range getAllOptionConfig(args, "IdentityFile") {
 		expandedIdentity, err := expandTokens(identity, param, "%CdhijkLlnpru")
 		if err != nil {
-			warning("expand IdentityFile [%s] failed: %v", identity, err)
+			param.args.warning("expand IdentityFile [%s] failed: %v", identity, err)
 			continue
 		}
 		identities = append(identities, expandedIdentity)
@@ -442,7 +422,7 @@ func getPublicKeysAuthMethod(param *sshParam) ssh.AuthMethod {
 		var err error
 		agentSigners, err = agentClient.Signers()
 		if err != nil {
-			warning("get ssh agent signers failed: %v", err)
+			param.args.warning("get ssh agent signers failed: %v", err)
 		}
 	}
 
@@ -450,7 +430,7 @@ func getPublicKeysAuthMethod(param *sshParam) ssh.AuthMethod {
 	out:
 		for _, path := range identities {
 			if strings.HasSuffix(path, ".pub") {
-				path = resolveHomeDir(path)
+				path = param.args.settings().resolveHomeDir(path)
 				if pubKey := parsePublicKey(path); pubKey != nil {
 					for _, agentSigner := range agentSigners {
 						if bytes.Equal(pubKey.Marshal(), agentSigner.PublicKey().Marshal()) {
@@ -481,8 +461,13 @@ func getPublicKeysAuthMethod(param *sshParam) ssh.AuthMethod {
 	}
 
 	if len(identities) == 0 {
-		for _, signer := range getDefaultSigners() {
-			addSignerWithCerts(signer.getPath(), signer)
+		for _, name := range []string{"id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "identity"} {
+			path := filepath.Join(args.settings().home, ".ssh", name)
+			if isFileExist(path) {
+				if signer := getSigner(param, path); signer != nil {
+					addSignerWithCerts(path, signer)
+				}
+			}
 		}
 	}
 
@@ -493,22 +478,29 @@ func getPublicKeysAuthMethod(param *sshParam) ssh.AuthMethod {
 }
 
 func getAuthMethods(param *sshParam) []ssh.AuthMethod {
-	var authMethods []ssh.AuthMethod
-	if authMethod := getPublicKeysAuthMethod(param); authMethod != nil {
-		debug("add auth method: public key authentication")
-		authMethods = append(authMethods, authMethod)
+	var methods []ssh.AuthMethod
+	seen := make(map[string]bool)
+	for entry := range strings.SplitSeq(getOptionConfig(param.args, "PreferredAuthentications"), ",") {
+		name := strings.ToLower(strings.TrimSpace(entry))
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		var method ssh.AuthMethod
+		switch name {
+		case "publickey":
+			method = getPublicKeysAuthMethod(param)
+		case "gssapi-with-mic":
+			method = getGSSAPIWithMICAuthMethod(param)
+		case "keyboard-interactive":
+			method = getKeyboardInteractiveAuthMethod(param)
+		case "password":
+			method = getPasswordAuthMethod(param)
+		}
+		if method != nil {
+			param.args.debug("add auth method: %s", name)
+			methods = append(methods, method)
+		}
 	}
-	if authMethod := getGSSAPIWithMICAuthMethod(param); authMethod != nil {
-		debug("add auth method: gssapi-with-mic authentication")
-		authMethods = append(authMethods, authMethod)
-	}
-	if authMethod := getKeyboardInteractiveAuthMethod(param); authMethod != nil {
-		debug("add auth method: keyboard interactive authentication")
-		authMethods = append(authMethods, authMethod)
-	}
-	if authMethod := getPasswordAuthMethod(param); authMethod != nil {
-		debug("add auth method: password authentication")
-		authMethods = append(authMethods, authMethod)
-	}
-	return authMethods
+	return methods
 }

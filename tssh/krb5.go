@@ -61,7 +61,7 @@ func getKrb5Config() string {
 	return ""
 }
 
-func getKrb5CacheFile() string {
+func getKrb5CacheFile(home string) string {
 	if cachePath := os.Getenv("KRB5CCNAME"); cachePath != "" {
 		if strings.HasPrefix(cachePath, "FILE:") {
 			cachePath = cachePath[5:]
@@ -87,7 +87,7 @@ func getKrb5CacheFile() string {
 		if idx := strings.LastIndexByte(userName, '\\'); idx >= 0 {
 			userName = userName[idx+1:]
 		}
-		cachePath = filepath.Join(userHomeDir, "krb5cc_"+userName)
+		cachePath = filepath.Join(home, "krb5cc_"+userName)
 	} else {
 		cachePath = fmt.Sprintf("/tmp/krb5cc_%s", currentUser.Uid)
 	}
@@ -101,7 +101,7 @@ func getKrb5CacheFile() string {
 
 func getGSSAPIWithMICAuthMethod(param *sshParam) ssh.AuthMethod {
 	if strings.ToLower(getOptionConfig(param.args, "GSSAPIAuthentication")) != "yes" {
-		debug("disable auth method: gssapi-with-mic authentication")
+		param.args.debug("disable auth method: gssapi-with-mic authentication")
 		return nil
 	}
 
@@ -109,17 +109,17 @@ func getGSSAPIWithMICAuthMethod(param *sshParam) ssh.AuthMethod {
 	if krb5Config == "" {
 		return nil
 	}
-	debug("krb5 config path: %s", krb5Config)
+	param.args.debug("krb5 config path: %s", krb5Config)
 
-	krb5CacheFile := getKrb5CacheFile()
+	krb5CacheFile := getKrb5CacheFile(param.args.settings().home)
 	if krb5CacheFile == "" {
 		return nil
 	}
-	debug("krb5 cache file: %s", krb5CacheFile)
+	param.args.debug("krb5 cache file: %s", krb5CacheFile)
 
 	krb5Client, err := krb5.NewKrb5InitiatorClientWithCache(krb5Config, krb5CacheFile)
 	if err != nil {
-		warning("new krb5 client with config [%s] cache [%s] failed: %v", krb5Config, krb5CacheFile, err)
+		param.args.warning("new krb5 client with config [%s] cache [%s] failed: %v", krb5Config, krb5CacheFile, err)
 		return nil
 	}
 
@@ -129,7 +129,7 @@ func getGSSAPIWithMICAuthMethod(param *sshParam) ssh.AuthMethod {
 			hostName = strings.TrimRight(names[0], ".")
 		}
 	}
-	debug("krb5 host name: %s", hostName)
+	param.args.debug("krb5 host name: %s", hostName)
 
 	return ssh.GSSAPIWithMICAuthMethod(&krb5Client, hostName)
 }

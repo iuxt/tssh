@@ -71,6 +71,7 @@ type TrzszFilter struct {
 	options               TrzszOptions
 	transfer              atomic.Pointer[trzszTransfer]
 	zmodem                atomic.Pointer[zmodemTransfer]
+	progressMu            sync.Mutex // serialize resize with publication of a new bar
 	progress              atomic.Pointer[textProgressBar]
 	trigger               *trzszTrigger
 	dragFiles             atomic.Pointer[[]string]
@@ -127,6 +128,8 @@ func NewTrzszFilter(clientIn io.Reader, clientOut io.WriteCloser,
 
 // SetTerminalColumns sets the latest columns of the terminal.
 func (filter *TrzszFilter) SetTerminalColumns(columns int32) {
+	filter.progressMu.Lock()
+	defer filter.progressMu.Unlock()
 	filter.options.TerminalColumns = columns
 	if progress := filter.progress.Load(); progress != nil {
 		progress.setTerminalColumns(columns)
@@ -423,6 +426,8 @@ func (filter *TrzszFilter) createProgressBar(quiet bool, tmuxPaneColumns int32) 
 	if color := filter.progressColorPair.Load(); color != nil {
 		colorPair = *color
 	}
+	filter.progressMu.Lock()
+	defer filter.progressMu.Unlock()
 	filter.progress.Store(newTextProgressBar(filter.clientOut, filter.options.TerminalColumns,
 		tmuxPaneColumns, filter.trigger.tmuxPrefix, colorPair))
 }

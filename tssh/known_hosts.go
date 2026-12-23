@@ -42,7 +42,6 @@ import (
 	xknownhosts "golang.org/x/crypto/ssh/knownhosts"
 )
 
-var acceptHostKeys []string
 var addHostKeyMutex sync.Mutex
 
 func ensureNewline(file *os.File) error {
@@ -77,19 +76,11 @@ func writeKnownHost(path, host string, key ssh.PublicKey) error {
 	return writeAll(file, []byte(line))
 }
 
-func addHostKey(path, host string, key ssh.PublicKey, ask, loginComplete bool) error {
+func addHostKey(args *sshArgs, path, host string, key ssh.PublicKey, ask, loginComplete bool) error {
 	addHostKeyMutex.Lock()
 	defer addHostKeyMutex.Unlock()
-	keyNormalizedLine := knownhosts.Line([]string{host}, key)
-	if slices.Contains(acceptHostKeys, keyNormalizedLine) {
-		if enableDebugLogging {
-			debug("host key [%s] has been accepted", ssh.FingerprintSHA256(key))
-		}
-		return nil
-	}
-
 	if loginComplete {
-		warning("The public key of the remote server has changed after login")
+		args.warning("The public key of the remote server has changed after login")
 		return fmt.Errorf("host key changed")
 	}
 
@@ -104,14 +95,12 @@ func addHostKey(path, host string, key ssh.PublicKey, ask, loginComplete bool) e
 		}
 	}
 
-	acceptHostKeys = append(acceptHostKeys, keyNormalizedLine)
-
 	if err := writeKnownHost(path, host, key); err != nil {
-		warning("Failed to add the host to the list of known hosts (%s): %v", path, err)
+		args.warning("Failed to add the host to the list of known hosts (%s): %v", path, err)
 		return nil
 	}
 
-	warning("Permanently added '%s' (%s) to the list of known hosts.", host, shortKeyType(key.Type()))
+	args.warning("Permanently added '%s' (%s) to the list of known hosts.", host, shortKeyType(key.Type()))
 	return nil
 }
 
@@ -263,11 +252,11 @@ func getHostKeyCallback(param *sshParam) (ssh.HostKeyCallback, []string, error) 
 	addKnownHostsFiles := func(key string, user bool) error {
 		knownHostsFiles := getOptionConfigSplits(param.args, key)
 		if len(knownHostsFiles) == 0 {
-			debug("%s is empty", key)
+			param.args.debug("%s is empty", key)
 			return nil
 		}
 		if len(knownHostsFiles) == 1 && strings.ToLower(knownHostsFiles[0]) == "none" {
-			debug("%s is none", key)
+			param.args.debug("%s is none", key)
 			return nil
 		}
 		for _, path := range knownHostsFiles {
@@ -277,7 +266,7 @@ func getHostKeyCallback(param *sshParam) (ssh.HostKeyCallback, []string, error) 
 				if err != nil {
 					return fmt.Errorf("expand UserKnownHostsFile [%s] failed: %v", path, err)
 				}
-				resolvedPath = resolveHomeDir(expandedPath)
+				resolvedPath = param.args.settings().resolveHomeDir(expandedPath)
 				if primaryPath == "" {
 					primaryPath = resolvedPath
 				}
@@ -285,18 +274,18 @@ func getHostKeyCallback(param *sshParam) (ssh.HostKeyCallback, []string, error) 
 				resolvedPath = path
 			}
 			if !isFileExist(resolvedPath) {
-				debug("%s [%s] does not exist", key, resolvedPath)
+				param.args.debug("%s [%s] does not exist", key, resolvedPath)
 				continue
 			}
 			if !canReadFile(resolvedPath) {
 				if user {
-					warning("%s [%s] can't be read", key, resolvedPath)
+					param.args.warning("%s [%s] can't be read", key, resolvedPath)
 				} else {
-					debug("%s [%s] can't be read", key, resolvedPath)
+					param.args.debug("%s [%s] can't be read", key, resolvedPath)
 				}
 				continue
 			}
-			debug("add %s: %s", key, resolvedPath)
+			param.args.debug("add %s: %s", key, resolvedPath)
 			if !slices.Contains(files, resolvedPath) {
 				files = append(files, resolvedPath)
 			}
@@ -324,6 +313,7 @@ func getHostKeyCallback(param *sshParam) (ssh.HostKeyCallback, []string, error) 
 		hostKeyName = net.JoinHostPort(alias, "22")
 	}
 	var callbackMutex sync.Mutex
+	var acceptedKey string
 	hostKeyCallback := func(_ string, remote net.Addr, key ssh.PublicKey) error {
 		callbackMutex.Lock()
 		defer callbackMutex.Unlock()
@@ -371,7 +361,16 @@ func getHostKeyCallback(param *sshParam) (ssh.HostKeyCallback, []string, error) 
 			case "accept-new", "no", "off", "false":
 				ask = false
 			}
-			return addHostKey(primaryPath, hostKeyName, key, ask, param.loginComplete.Load())
+			// Remember acceptance only for rekeys of this connection.
+			line := knownhosts.Line([]string{hostKeyName}, key)
+			if acceptedKey == line {
+				return nil
+			}
+			if err := addHostKey(param.args, primaryPath, hostKeyName, key, ask, param.loginComplete.Load()); err != nil {
+				return err
+			}
+			acceptedKey = line
+			return nil
 		}
 		switch strictHostKeyChecking {
 		case "no", "off", "false":
