@@ -75,6 +75,13 @@ func (w echoAck) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func requireFileClosed(t *testing.T, file *os.File) {
+	t.Helper()
+	// Stat can return a native invalid-handle error on Windows.
+	_, err := file.Read(make([]byte, 1))
+	require.ErrorIs(t, err, os.ErrClosed)
+}
+
 func TestSendFileClosesReaderBeforeNextFile(t *testing.T) {
 	defer SetAffectedByWindows(isWindowsEnvironment())
 	SetAffectedByWindows(false)
@@ -101,8 +108,7 @@ func TestSendFileClosesReaderBeforeNextFile(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
-			_, err = file.Stat()
-			require.ErrorIs(t, err, os.ErrClosed)
+			requireFileClosed(t, file)
 		})
 	}
 }
