@@ -306,12 +306,27 @@ func promptHelp(width int) []string {
 	return strings.Split(ansi.Hardwrap(strings.Join(entries, "\n\n"), max(1, width), true), "\n")
 }
 
+var promptVersion = "v" + kTsshVersion
+
+func promptHeader(label, path string, width int) string {
+	status := promptVersion + " "
+	// Leave two columns between the label, optional path and version.
+	if space := width - ansi.StringWidth(label) - len(status) - 4; space >= 14 && path != "" {
+		status = truncatePromptMiddle(path, space) + "  " + status
+	}
+	return promptLineWithStatus(label, status, width)
+}
+
 func (p *sshPrompt) promptHeading(width int) string {
-	if width < 30 {
+	available := width - len(promptVersion) - 3
+	if available < 10 {
 		return p.searchLine(width)
 	}
-	title := promptColor(promptAccent, " tssh") + "  "
-	search := p.searchLine(width - ansi.StringWidth(title))
+	title := ""
+	if available >= 21 {
+		title = promptColor(promptAccent, " tssh") + "  "
+	}
+	search := p.searchLine(available - ansi.StringWidth(title))
 	if p.showShortcuts {
 		search = "帮助"
 	}
@@ -319,10 +334,7 @@ func (p *sshPrompt) promptHeading(width int) string {
 	if p.config != nil {
 		path = p.displayPath(p.config.configPath)
 	}
-	if space := width - ansi.StringWidth(title+search) - 3; space >= 14 && path != "" {
-		return promptLineWithStatus(title+search, truncatePromptMiddle(path, space)+" ", width)
-	}
-	return title + search
+	return promptHeader(title+search, path, width)
 }
 
 func (p *sshPrompt) searchLine(width int) string {
@@ -345,7 +357,11 @@ func (p *sshPrompt) searchLine(width int) string {
 	}
 	key := promptColor(promptAccent, "/") + "  "
 	if p.keywords == "" {
-		return key + promptColor(promptMuted, "搜索别名、地址或标签")
+		hint := "搜索别名、地址或标签"
+		if ansi.StringWidth(key+hint) > width {
+			hint = "搜索"
+		}
+		return key + promptColor(promptMuted, hint)
 	}
 	label := key + "筛选  "
 	clear := "Ctrl+E 清空"

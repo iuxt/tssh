@@ -296,6 +296,35 @@ func TestPromptLabeledHostsStayFlat(t *testing.T) {
 	assert.Equal(t, "开发环境", p.selected.Alias)
 }
 
+func TestPromptHeaderVersion(t *testing.T) {
+	p, _ := editorTestPrompt(t, "Host 开发环境\n HostName dev.example.com\n")
+	header := func() string {
+		t.Helper()
+		line, _, _ := strings.Cut(ansi.Strip(p.View().Content), "\n")
+		require.Equal(t, p.width, ansi.StringWidth(line))
+		require.True(t, strings.HasSuffix(line, "  v"+kTsshVersion+" "), line)
+		return line
+	}
+	p.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	require.Contains(t, header(), "config  v")
+	pressPrompt(p, "?")
+	require.Contains(t, header(), "帮助")
+	pressPrompt(p, "esc")
+	pressPrompt(p, "/")
+	pressPrompt(p, strings.Repeat("生产环境", 20)+"测试")
+	for _, width := range []int{120, 40, 24 + len(promptVersion), 14 + len(promptVersion)} {
+		p.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+		require.Contains(t, header(), "测试▏")
+	}
+	p.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	pressPrompt(p, "esc")
+	pressPrompt(p, "e")
+	require.Contains(t, header(), "config  v")
+	pressPrompt(p, "f5")
+	pressPrompt(p, "enter")
+	require.Contains(t, header(), "规则")
+}
+
 func TestPromptPanelBorders(t *testing.T) {
 	p, _ := editorTestPrompt(t, "Host 开发环境\n HostName dev.example.com\n")
 	checkPlain := func(split bool, bottom int) {

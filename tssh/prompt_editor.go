@@ -704,15 +704,12 @@ func (p *sshPrompt) editorView() tea.View {
 		}
 		row := label + e.displayValue(e.focus, max(1, width-ansi.StringWidth(label)))
 		if height >= 4 {
-			lines = append(lines, promptColor(promptAccent, title))
+			lines = append(lines, promptHeader(promptColor(promptAccent, title), "", width))
 		}
 		lines = append(lines, row, promptColor(promptMuted, hint), "Ctrl+S保存 Esc取消 F5转发")
 	} else {
 		title = promptColor(promptAccent, " tssh") + "  " + title
-		path := p.displayPath(e.document.path)
-		if space := width - ansi.StringWidth(title) - 3; space >= 14 {
-			title = promptLineWithStatus(title, truncatePromptMiddle(path, space)+" ", width)
-		}
+		title = promptHeader(title, p.displayPath(e.document.path), width)
 		side := editorSidebar(width)
 		form := e.formRows(width-2, height-editorRowsTop-editorFooterRows, side)
 		lines = append(lines, title)

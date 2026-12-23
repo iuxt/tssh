@@ -617,8 +617,13 @@ func (p *sshPrompt) forwardEditorView() tea.View {
 		}
 	}
 	lines = append(lines, keys...)
+	margin := (width - panel) / 2
 	for i, line := range lines {
-		lines[i] = fitPromptText(line, panel)
+		if i == 0 && height >= 3 {
+			lines[i] = promptHeader(line, "", width-margin)
+		} else {
+			lines[i] = fitPromptText(line, panel)
+		}
 	}
-	return renderHostEditorView(lines, width, height, (width-panel)/2)
+	return renderHostEditorView(lines, width, height, margin)
 }
