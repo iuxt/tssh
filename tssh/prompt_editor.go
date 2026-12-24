@@ -566,6 +566,13 @@ func (e *hostConfigEditor) changed(i int) bool {
 	return e.values[i] != e.initial[i] || hostEditorFields[i].key == "Password" && e.passwordChanged
 }
 
+func editorRow(left, right string, side int) string {
+	if side == 0 {
+		return right
+	}
+	return fitPromptText(left, side) + promptColor(promptRule, " │ ") + right
+}
+
 // Keep the group and field windows in sync with the existing flat keyboard
 // navigation. A small terminal only needs space for the current group.
 func (e *hostConfigEditor) formRows(width, height, side int) []string {
@@ -591,18 +598,12 @@ func (e *hostConfigEditor) formRows(width, height, side int) []string {
 	}
 	labelWidth = min(labelWidth, formWidth-8)
 	valueWidth := formWidth - labelWidth - 5
-	join := func(left, right string) string {
-		if side == 0 {
-			return right
-		}
-		return fitPromptText(left, side) + promptColor(promptRule, " │ ") + right
-	}
 	heading := "配置项"
 	if side == 0 {
 		heading = active
 	}
 	title := "   " + fitPromptText(heading, labelWidth) + "  当前值"
-	lines := []string{join(promptColor(promptMuted, "   分组"), promptColor(promptMuted, title))}
+	lines := []string{editorRow(promptColor(promptMuted, "   分组"), promptColor(promptMuted, title), side)}
 	start := max(first, min(e.focus-height/2, last-height+1))
 	groupStart := max(0, min(groupIndex-height/2, len(groups)-height))
 	for row := 0; row < height; row++ {
@@ -629,7 +630,7 @@ func (e *hostConfigEditor) formRows(width, height, side int) []string {
 				right = promptColor(promptActive, ansi.Strip(right))
 			}
 		}
-		lines = append(lines, join(left, right))
+		lines = append(lines, editorRow(left, right, side))
 	}
 	return lines
 }
@@ -680,9 +681,6 @@ func (e *hostConfigEditor) editorActions(width int) string {
 
 func (p *sshPrompt) editorView() tea.View {
 	e := p.editor
-	if e.forward != nil {
-		return p.forwardEditorView()
-	}
 	width, height := max(1, p.width), max(1, p.height)
 	field := hostEditorFields[e.focus]
 	title := "新增主机"
@@ -696,7 +694,10 @@ func (p *sshPrompt) editorView() tea.View {
 		}
 	}
 	var lines []string
-	if !p.editorFramed() {
+	switch {
+	case !p.editorFramed() && e.forward != nil:
+		lines = e.forward.compactRows(field, width, height)
+	case !p.editorFramed():
 		hint := e.editorHint()
 		label := "› " + field.label + "："
 		if e.err != "" {
@@ -707,24 +708,27 @@ func (p *sshPrompt) editorView() tea.View {
 			lines = append(lines, promptHeader(promptColor(promptAccent, title), "", width))
 		}
 		lines = append(lines, row, promptColor(promptMuted, hint), "Ctrl+S保存 Esc取消 F5转发")
-	} else {
+	default:
 		title = promptColor(promptAccent, " tssh") + "  " + title
-		title = promptHeader(title, p.displayPath(e.document.path), width)
 		side := editorSidebar(width)
-		form := e.formRows(width-2, height-editorRowsTop-editorFooterRows, side)
-		lines = append(lines, title)
+		rows := height - editorRowsTop - editorFooterRows
+		var form, footer []string
+		if f := e.forward; f != nil {
+			title += "  /  " + field.group + "规则"
+			form = f.formRows(field, width-2, rows, side)
+			footer = f.footer(width)
+		} else {
+			form = e.formRows(width-2, rows, side)
+			position := fmt.Sprintf("%d/%d", e.focus+1, len(hostEditorFields))
+			footer = append(e.editorFeedback(width), promptLineWithStatus(e.editorActions(width), position, width))
+		}
+		lines = append(lines, promptHeader(title, p.displayPath(e.document.path), width))
 		lines = append(lines, promptFrame(form, width, side)...)
-		lines = append(lines, e.editorFeedback(width)...)
-		position := fmt.Sprintf("%d/%d", e.focus+1, len(hostEditorFields))
-		lines = append(lines, promptLineWithStatus(e.editorActions(width), position, width))
+		lines = append(lines, footer...)
 	}
-	return renderHostEditorView(lines, width, height, 0)
-}
-
-func renderHostEditorView(lines []string, width, height, margin int) tea.View {
 	lines = lines[:min(len(lines), height)]
 	for i := range lines {
-		lines[i] = promptSurfaceLine(strings.Repeat(" ", margin)+lines[i], width, i == height-1)
+		lines[i] = promptSurfaceLine(lines[i], width, i == height-1)
 	}
 	view := tea.NewView(strings.Join(lines, "\n"))
 	view.AltScreen = true

@@ -767,8 +767,8 @@ func TestPromptForwardEditorCreateRules(t *testing.T) {
 	pressPrompt(p, "enter")
 	require.NotNil(t, p.editor.forward)
 	view := ansi.Strip(p.View().Content)
-	assert.Contains(t, view, "入口 · 本机监听")
-	assert.Contains(t, view, "目标 · SSH 服务器访问")
+	assert.Contains(t, view, "本机监听")
+	assert.Contains(t, view, "由 SSH 服务器访问")
 
 	pressPrompt(p, "65536")
 	pressPrompt(p, "ctrl+s")
@@ -784,7 +784,7 @@ func TestPromptForwardEditorCreateRules(t *testing.T) {
 	pressPrompt(p, "80")
 	view = ansi.Strip(p.View().Content)
 	assert.Contains(t, view, "本机 端口 8080")
-	assert.Contains(t, view, "→  SSH 服务器访问 localhost:80")
+	assert.Contains(t, view, "→ SSH 服务器 localhost:80")
 
 	pressPrompt(p, "ctrl+n")
 	pressPrompt(p, "9090")
@@ -802,8 +802,8 @@ func TestPromptForwardEditorCreateRules(t *testing.T) {
 	pressPrompt(p, "down")
 	pressPrompt(p, "enter")
 	view = ansi.Strip(p.View().Content)
-	assert.Contains(t, view, "入口 · SSH 服务器监听")
-	assert.Contains(t, view, "目标 · 本机访问")
+	assert.Contains(t, view, "SSH 服务器监听")
+	assert.Contains(t, view, "由本机访问")
 	pressPrompt(p, "9000")
 	pressPrompt(p, "enter")
 	pressPrompt(p, "3000")
@@ -821,7 +821,12 @@ func TestPromptForwardEditorCreateRules(t *testing.T) {
 	pressPrompt(p, "down")
 	pressPrompt(p, "enter")
 	pressPrompt(p, "1080")
-	assert.Contains(t, ansi.Strip(p.View().Content), "SOCKS 请求指定的目标")
+	view = ansi.Strip(p.View().Content)
+	assert.Contains(t, view, "应用代理设置")
+	assert.Contains(t, view, "SOCKS  端口 1080")
+	assert.Contains(t, view, "SSH 服务器访问应用指定的目标")
+	assert.NotContains(t, view, "目标端口")
+	assert.NotContains(t, view, "目标地址")
 	pressPrompt(p, "ctrl+s")
 	pressPrompt(p, "ctrl+s")
 	require.Nil(t, p.editor, p.notice)
@@ -896,30 +901,121 @@ func TestPromptForwardEditorRouteLayout(t *testing.T) {
 	pressPrompt(p, "down")
 	pressPrompt(p, "enter")
 	pressPrompt(p, "ctrl+n")
-	for _, width := range []int{40, 68, 69, 84} {
+	for _, width := range []int{40, 68, 71, 72, 84, 120} {
 		p.Update(tea.WindowSizeMsg{Width: width, Height: 24})
 		view := ansi.Strip(p.View().Content)
-		assert.Contains(t, view, "规则 2 / 2 · 新建")
-		assert.Contains(t, view, "● 2  新规则")
-		assert.Contains(t, view, "127.0.0.1:2222")
-		assert.Contains(t, view, "localhost:8888")
-		assert.Contains(t, view, "Ctrl+R")
-		for _, line := range strings.Split(view, "\n") {
-			if strings.Contains(line, "› 监听端口") {
-				assert.Equal(t, width >= 69, strings.Contains(line, "目标端口"))
-			}
+		if width < 72 {
+			assert.Contains(t, view, "规则 2 / 2")
+			assert.Contains(t, view, "2222    › 新建")
+		} else {
+			assert.Contains(t, view, "01   2222")
+			assert.Contains(t, view, "› 02   新建")
+			assert.Contains(t, view, "RemoteForward")
 		}
+		assert.Contains(t, view, "Ctrl+R")
+		assert.Contains(t, view, "转发路径")
+		assert.NotContains(t, view, "127.0.0.1:2222", "only preview the selected route")
+		pressPrompt(p, "pgup")
+		view = ansi.Strip(p.View().Content)
+		assert.Contains(t, view, "SSH 服务器 127.0.0.1:2222")
+		assert.Contains(t, view, "→ 本机 localhost:8888")
+		pressPrompt(p, "pgdown")
 	}
 	pressPrompt(p, "0")
 	pressPrompt(p, "tab")
 	pressPrompt(p, "3000")
 	view := ansi.Strip(p.View().Content)
-	assert.Contains(t, view, "● 2  SSH 服务器 端口 自动分配")
-	assert.Contains(t, view, "→  本机访问 localhost:3000")
+	assert.Contains(t, view, "SSH 服务器 端口 自动分配")
+	assert.Contains(t, view, "→ 本机 localhost:3000")
 	assert.Contains(t, view, "localhost 指本机自身")
 	pressPrompt(p, "ctrl+r")
 	view = ansi.Strip(p.View().Content)
 	assert.Contains(t, view, "0 localhost:3000")
 	assert.Contains(t, view, "返回表单")
-	assert.NotContains(t, view, "入口 ·")
+	assert.NotContains(t, view, "转发路径")
+}
+
+func TestPromptForwardEditorMatchesHostFrame(t *testing.T) {
+	p, _ := editorTestPrompt(t, "Host dev\n LocalForward 8080 localhost:80\n RemoteForward 2222 localhost:8888\n DynamicForward 127.0.0.1:1080\n")
+	pressPrompt(p, "e")
+	pressPrompt(p, "f5")
+	for _, key := range []string{"LocalForward", "RemoteForward", "DynamicForward"} {
+		require.Equal(t, key, hostEditorFields[p.editor.focus].key)
+		for _, size := range [][2]int{{24, 9}, {40, 12}, {71, 24}, {72, 24}, {80, 24}, {120, 30}, {160, 50}} {
+			w, h := size[0], size[1]
+			p.Update(tea.WindowSizeMsg{Width: w, Height: h})
+			parent := strings.Split(p.View().Content, "\n")
+			require.Len(t, parent, h)
+			pressPrompt(p, "enter")
+			for _, raw := range []bool{false, true} {
+				if raw {
+					pressPrompt(p, "ctrl+r")
+				}
+				view := p.View().Content
+				lines := strings.Split(view, "\n")
+				require.Len(t, lines, h)
+				bottom := h - editorFooterRows
+				assert.Equal(t, parent[1], lines[1])
+				assert.Equal(t, parent[bottom], lines[bottom])
+				assert.Contains(t, view, "▏")
+				for i, line := range lines {
+					require.Equal(t, w, ansi.StringWidth(line))
+					if i < 2 || i >= bottom {
+						continue
+					}
+					body := ansi.Strip(line)
+					require.True(t, strings.HasPrefix(body, "│") && strings.HasSuffix(body, "│"))
+					want := strings.Split(ansi.Strip(parent[i]), "│")
+					got := strings.Split(body, "│")
+					require.Len(t, got, len(want))
+					assert.Equal(t, ansi.StringWidth(want[1]), ansi.StringWidth(got[1]))
+				}
+				if !raw && h >= 24 {
+					body := ansi.Strip(strings.Join(lines[2:bottom], "\n"))
+					assert.Contains(t, body, "› 监听端口")
+					assert.Contains(t, body, "转发路径")
+					if key == "DynamicForward" {
+						assert.Contains(t, body, "SOCKS  127.0.0.1:1080")
+					} else {
+						require.Contains(t, body, "目标端口")
+						before, _, _ := strings.Cut(body, "目标端口")
+						_, between, found := strings.Cut(before, "› 监听端口")
+						assert.True(t, found && strings.Count(between, "\n") >= 4, "separate listener and destination")
+					}
+				}
+			}
+			pressPrompt(p, "esc")
+			assert.Equal(t, parent, strings.Split(p.View().Content, "\n"))
+		}
+		pressPrompt(p, "down")
+	}
+}
+
+func TestPromptForwardEditorScrollAndLongRoute(t *testing.T) {
+	p, _ := editorTestPrompt(t, "Host dev\n"+strings.Repeat(" LocalForward 8080 localhost:80\n", 20))
+	p.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	pressPrompt(p, "e")
+	pressPrompt(p, "f5")
+	pressPrompt(p, "enter")
+	pressPrompt(p, "ctrl+n")
+	pressPrompt(p, "12345")
+	pressPrompt(p, "tab")
+	pressPrompt(p, "54321")
+	pressPrompt(p, "tab")
+	before := ansi.Strip(p.View().Content)
+	pressPrompt(p, strings.Repeat("长地址", 20))
+	pressPrompt(p, "tab")
+	pressPrompt(p, strings.Repeat("长目标", 20))
+	after := ansi.Strip(p.View().Content)
+	assert.Contains(t, after, "› 21   12345")
+	assert.Contains(t, after, "▏")
+	_, route, found := strings.Cut(after, "转发路径")
+	require.True(t, found)
+	assert.Contains(t, route, ":12345")
+	assert.Contains(t, route, ":54321")
+	for _, label := range []string{"本机监听", "由 SSH 服务器访问", "转发路径"} {
+		a, _, _ := strings.Cut(before, label)
+		b, _, _ := strings.Cut(after, label)
+		assert.Equal(t, strings.Count(a, "\n"), strings.Count(b, "\n"), label)
+	}
 }
