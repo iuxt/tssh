@@ -16,9 +16,10 @@ import (
 const promptSessionArg = "--tssh-prompt-session"
 
 type sessionEvent struct {
-	Target   string `json:",omitempty"`
-	Terminal bool   `json:",omitempty"`
-	Failure  string `json:",omitempty"`
+	Target    string          `json:",omitempty"`
+	Terminal  bool            `json:",omitempty"`
+	Failure   string          `json:",omitempty"`
+	Questions *loginQuestions `json:",omitempty"`
 }
 
 type promptSession struct {
@@ -72,20 +73,22 @@ func (s *promptSession) read() sessionEvent {
 
 // resume runs only after Bubble Tea has restored the terminal. A password
 // prompt can precede a login failure, so keep listening for a final error.
-func (s *promptSession) resume() (int, bool, string, error) {
+func (s *promptSession) resume() (int, bool, sessionEvent, error) {
 	defer s.close()
 	if _, err := s.ack.Write([]byte{1}); err != nil {
 		_ = s.cmd.Wait()
-		return kExitCodeLoginFailed, false, "SSH 进程未能接管终端", nil
+		return kExitCodeLoginFailed, false, sessionEvent{Failure: "SSH 进程未能接管终端"}, nil
 	}
-	failure := make(chan string, 1)
+	final := make(chan sessionEvent, 1)
 	go func() {
 		var event sessionEvent
-		_ = s.decoder.Decode(&event)
-		failure <- event.Failure
+		if err := s.decoder.Decode(&event); err != nil {
+			event = sessionEvent{} // EOF is normal for a session without questions.
+		}
+		final <- event
 	}()
 	code, interrupted, err := waitSessionProcess(s.cmd)
-	return code, interrupted, <-failure, err
+	return code, interrupted, <-final, err
 }
 
 // In the session process only. Never send terminal input, passwords or

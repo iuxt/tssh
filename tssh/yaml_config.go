@@ -413,6 +413,8 @@ type configIndex struct {
 	defaults configValues
 	profiles map[string]configValues
 	byName   map[string]configValues
+	// Flattened keys lose list order and manual placeholders needed by the editor.
+	profileAnswers map[string][]yamlAnswer
 }
 
 func parseConfig(data []byte) (*configIndex, error) {
@@ -430,6 +432,7 @@ func parseConfig(data []byte) (*configIndex, error) {
 		return nil, fmt.Errorf("defaults: %w", err)
 	}
 	idx.profiles = map[string]configValues{"": idx.defaults}
+	idx.profileAnswers = map[string][]yamlAnswer{"": doc.Defaults.Credentials.Answers}
 	for name, opts := range doc.Profiles {
 		if strings.TrimSpace(name) == "" || strings.ContainsAny(name, "\r\n\x00") {
 			return nil, fmt.Errorf("模板名不能为空或包含换行符")
@@ -439,6 +442,9 @@ func parseConfig(data []byte) (*configIndex, error) {
 			return nil, fmt.Errorf("profiles.%s: %w", name, err)
 		}
 		idx.profiles[name] = v
+		if answers := opts.Credentials.Answers; answers != nil {
+			idx.profileAnswers[name] = answers
+		}
 	}
 	for i, h := range doc.Hosts {
 		if err := validateHostAlias(h.Name); err != nil {

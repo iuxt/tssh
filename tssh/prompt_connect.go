@@ -31,6 +31,7 @@ func (d *connectionDialog) next() tea.Msg {
 }
 
 func (p *sshPrompt) connect() (tea.Model, tea.Cmd) {
+	p.questions = nil
 	p.selected = p.currentHost()
 	if p.startSession == nil { // -f launches a detached process after selection.
 		return p, tea.Quit

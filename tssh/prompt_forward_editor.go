@@ -470,7 +470,7 @@ func (f *forwardRulesEditor) counter() string {
 	return fmt.Sprintf("规则 %d / %d", f.selected+1, len(f.rules))
 }
 
-func forwardSection(title string, width int) string {
+func editorSection(title string, width int) string {
 	line := strings.Repeat("─", max(0, width-ansi.StringWidth(title)-2))
 	return promptColor(promptAccent, title) + "  " + promptColor(promptRule, line)
 }
@@ -509,18 +509,18 @@ func (f *forwardRulesEditor) detailRows(width, height int) []string {
 	}
 
 	listener, _ := f.sides()
-	listen := []string{forwardSection(listener+"监听", width), f.fieldRow(forwardBindPort, width), f.fieldRow(forwardBindHost, width)}
+	listen := []string{editorSection(listener+"监听", width), f.fieldRow(forwardBindPort, width), f.fieldRow(forwardBindHost, width)}
 	var dest []string
 	if f.kind == dynamicForwardEditor {
 		proxy := forwardEditorAddress(r.values[forwardBindHost], r.values[forwardBindPort], true)
-		dest = []string{forwardSection("应用代理设置", width), "  SOCKS  " + truncatePromptMiddle(proxy, width-9),
+		dest = []string{editorSection("应用代理设置", width), "  SOCKS  " + truncatePromptMiddle(proxy, width-9),
 			promptColor(promptMuted, "  目标由应用指定。")}
 	} else {
 		title := "由 SSH 服务器访问"
 		if f.kind == remoteForwardEditor {
 			title = "由本机访问"
 		}
-		dest = []string{forwardSection(title, width), f.fieldRow(forwardTargetPort, width), f.fieldRow(forwardTargetHost, width)}
+		dest = []string{editorSection(title, width), f.fieldRow(forwardTargetPort, width), f.fieldRow(forwardTargetHost, width)}
 	}
 
 	// Reserve two lines for the route so wrapping it never moves an input.
@@ -529,7 +529,7 @@ func (f *forwardRulesEditor) detailRows(width, height int) []string {
 	if free >= routeRows {
 		free -= routeRows
 		at := height - routeRows
-		rows[at] = forwardSection("转发路径", width)
+		rows[at] = editorSection("转发路径", width)
 		copy(rows[at+1:], f.route(width))
 	}
 	if free >= 5 {

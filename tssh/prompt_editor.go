@@ -53,6 +53,7 @@ var hostEditorFields = []hostEditorField{
 	{key: "IdentityFile", label: "私钥路径", group: "认证", hint: "例如 ~/.ssh/id_ed25519；Ctrl+N 添加多把私钥", multi: true},
 	{key: "Password", label: "登录密码", group: "认证", hint: "保存为 enc_password；Ctrl+U 清除本机覆盖，恢复继承", secret: true},
 	{key: "PasswordCommand", label: "密码命令", group: "认证", hint: "连接时执行的外部密码命令；编辑时不会执行", secret: true},
+	{key: "Answers", label: "登录应答", group: "认证", hint: "SSH 键盘交互认证。Enter 管理规则，Ctrl+U 恢复继承", secret: true},
 	{key: "IdentitiesOnly", label: "仅指定密钥", group: "认证", hint: "yes / no；留空继承或使用默认值", choices: []string{"yes", "no"}},
 	{key: "PreferredAuthentications", label: "认证顺序", group: "认证", hint: "例如 publickey,keyboard-interactive,password"},
 	{key: "PasswordAuthentication", label: "密码认证", group: "认证", hint: "yes / no", choices: []string{"yes", "no"}},
@@ -85,14 +86,18 @@ var hostEditorFields = []hostEditorField{
 }
 
 type hostConfigEditor struct {
-	document        *hostConfigDocument
-	block           int // -1 means a new host
-	alias           string
-	values, initial []string
-	focus, caret    int
-	passwordChanged bool
-	err             string
-	forward         *forwardRulesEditor
+	document                *hostConfigDocument
+	block                   int // -1 means a new host
+	alias                   string
+	values, initial         []string
+	focus, caret            int
+	passwordChanged         bool
+	err                     string
+	forward                 *forwardRulesEditor
+	profileAnswers          map[string][]yamlAnswer
+	answers, initialAnswers []hostAnswer
+	answerEditor            *answerRulesEditor
+	importedQuestion        string
 }
 
 func (p *sshPrompt) openEditor(create bool) {
@@ -111,6 +116,7 @@ func (p *sshPrompt) openEditor(create bool) {
 		return
 	}
 	e := &hostConfigEditor{document: doc, block: -1, values: make([]string, len(hostEditorFields))}
+	e.profileAnswers = p.config.config.profileAnswers
 	if !create {
 		e.alias = p.currentHost().Alias
 		e.block = doc.index(e.alias)
@@ -129,6 +135,9 @@ func (p *sshPrompt) openEditor(create bool) {
 			switch field.key {
 			case "Password":
 				continue
+			case "Answers":
+				e.answers = hostAnswers(raw.Options.Credentials.Answers)
+				e.initialAnswers = e.answers
 			case "Profile":
 				e.values[i+1] = raw.Profile
 			case "GroupLabels":
@@ -154,6 +163,9 @@ func (e *hostConfigEditor) value(key string) (string, string) {
 
 func (e *hostConfigEditor) insert(text string) {
 	field := hostEditorFields[e.focus]
+	if field.key == "Answers" {
+		return
+	}
 	if !insertEditorText(&e.values[e.focus], &e.caret, text, field.multi) {
 		return
 	}
@@ -259,6 +271,9 @@ func (e *hostConfigEditor) jumpGroup(delta int) {
 
 func (p *sshPrompt) updateEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 	e := p.editor
+	if e.answerEditor != nil {
+		return p.updateAnswerEditor(msg)
+	}
 	if e.forward != nil {
 		return p.updateForwardEditor(msg)
 	}
@@ -296,6 +311,10 @@ func (p *sshPrompt) updateEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "pgdown":
 			e.jumpGroup(1)
 		case "tab", "down", "enter", "shift+tab", "up":
+			if key == "enter" && field.key == "Answers" {
+				e.openAnswerEditor(false)
+				break
+			}
 			if key == "enter" && field.forward != 0 {
 				e.openForwardEditor()
 				break
@@ -306,13 +325,21 @@ func (p *sshPrompt) updateEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			e.focusField((e.focus + delta + len(hostEditorFields)) % len(hostEditorFields))
 		case "ctrl+n":
-			if field.forward != 0 {
+			if field.key == "Answers" {
+				e.openAnswerEditor(true)
+			} else if field.forward != 0 {
 				e.openForwardEditor()
 				e.forward.addRule()
 			} else if field.multi {
 				e.insert("\n")
 			}
 		case "left", "right", "home", "end", "ctrl+u", "backspace", "delete":
+			if field.key == "Answers" {
+				if key == "ctrl+u" {
+					e.answers = nil
+				}
+				break
+			}
 			if field.forward == 0 && editEditorText(&e.values[e.focus], &e.caret, key) && field.key == "Password" {
 				e.passwordChanged = true
 			}
@@ -374,7 +401,7 @@ func (e *hostConfigEditor) content() ([]byte, error) {
 			}
 		}
 	}
-	if e.block >= 0 && len(changed) == 0 && alias == e.alias {
+	if e.block >= 0 && len(changed) == 0 && !e.answersChanged() && alias == e.alias {
 		return e.document.original, nil
 	}
 	if alias != e.alias && e.document.index(alias) >= 0 {
@@ -390,6 +417,11 @@ func (e *hostConfigEditor) content() ([]byte, error) {
 		}
 		if err := setYAML(host, "name", alias); err != nil {
 			return err
+		}
+		if e.answersChanged() {
+			if err := e.writeAnswers(host); err != nil {
+				return err
+			}
 		}
 		var forwards []yamlForward
 		editForwards := false
@@ -443,6 +475,21 @@ func (p *sshPrompt) saveEditor() {
 		return
 	}
 	alias := strings.TrimSpace(e.values[0])
+	if e.importedQuestion != "" && slices.ContainsFunc(e.answers, func(h hostAnswer) bool {
+		return h.Question == e.importedQuestion
+	}) {
+		// The form can change the effective target (including via a profile)
+		// after import. Check the proposed configuration before writing it.
+		index, err := parseConfig(content)
+		if err != nil {
+			e.err = "保存失败：" + err.Error()
+			return
+		}
+		if p.questions == nil || alias != p.questions.Alias || !p.questions.matches(&tsshConfig{configPath: e.document.configPath, config: index}) {
+			e.err = "登录目标已变更，请恢复目标或删除导入的提示。"
+			return
+		}
+	}
 	refreshed, err := e.document.save(content, p.config.home)
 	if err != nil {
 		e.err = "保存失败：" + err.Error()
@@ -450,6 +497,9 @@ func (p *sshPrompt) saveEditor() {
 	}
 	userConfig, p.config = refreshed, refreshed
 	p.hosts = getAllHosts()
+	if p.questions != nil && e.alias == p.questions.Alias && (alias != e.alias || !p.questions.matches(refreshed)) {
+		p.questions = nil
+	}
 	p.detailCache = nil
 	p.clearSearch()
 	for i, host := range p.visible {
@@ -466,6 +516,9 @@ func (p *sshPrompt) saveEditor() {
 func (e *hostConfigEditor) displayValue(index, width int) string {
 	field := hostEditorFields[index]
 	value := e.values[index]
+	if field.key == "Answers" {
+		return fitPromptText(e.answerSummary()+" ↵", width)
+	}
 	if field.forward != 0 {
 		summary := "添加规则 ↵"
 		if count := len(forwardEditorLines(value)); count > 0 {
@@ -533,6 +586,9 @@ func (p *sshPrompt) editorFramed() bool {
 }
 
 func (e *hostConfigEditor) changed(i int) bool {
+	if hostEditorFields[i].key == "Answers" {
+		return e.answersChanged()
+	}
 	return e.values[i] != e.initial[i] || hostEditorFields[i].key == "Password" && e.passwordChanged
 }
 
@@ -638,7 +694,7 @@ func (e *hostConfigEditor) editorActions(width int) string {
 	field := hostEditorFields[e.focus]
 	keys := []string{promptShortcut("Ctrl+S", "保存"), promptShortcut("Esc", "取消")}
 	switch {
-	case field.forward != 0:
+	case field.forward != 0 || field.key == "Answers":
 		keys = append(keys, promptShortcut("Enter", "管理规则"))
 	case field.multi:
 		keys = append(keys, promptShortcut("Ctrl+N", "换行"))
@@ -665,6 +721,8 @@ func (p *sshPrompt) editorView() tea.View {
 	}
 	var lines []string
 	switch {
+	case !p.editorFramed() && e.answerEditor != nil:
+		lines = e.answerEditor.compactRows(width, height)
 	case !p.editorFramed() && e.forward != nil:
 		lines = e.forward.compactRows(field, width, height)
 	case !p.editorFramed():
@@ -683,7 +741,11 @@ func (p *sshPrompt) editorView() tea.View {
 		side := editorSidebar(width)
 		rows := height - editorRowsTop - editorFooterRows
 		var form, footer []string
-		if f := e.forward; f != nil {
+		if a := e.answerEditor; a != nil {
+			title += "  /  认证"
+			form = a.formRows(width-2, rows, side)
+			footer = a.footer(width)
+		} else if f := e.forward; f != nil {
 			title += "  /  " + field.group + "规则"
 			form = f.formRows(field, width-2, rows, side)
 			footer = f.footer(width)

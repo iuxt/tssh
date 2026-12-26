@@ -101,8 +101,15 @@ func TestPromptSessionHelper(t *testing.T) {
 		takeSessionTerminal()
 		takeSessionTerminal()
 	}
-	if mode == "success" {
+	if mode == "success" || mode == "questions" {
 		takeSessionTerminal()
+		if mode == "questions" {
+			q := &loginQuestions{}
+			for i := range maxLoginQuestions {
+				q.record(i+1, strings.Repeat("<", maxQuestionBytes-1)+string(rune('a'+i)), false)
+			}
+			childTerminal.send(sessionEvent{Questions: q})
+		}
 		os.Exit(0)
 	}
 	childTerminal.send(sessionEvent{Failure: "connection refused"})
@@ -110,7 +117,7 @@ func TestPromptSessionHelper(t *testing.T) {
 }
 
 func TestPromptSessionLifecycle(t *testing.T) {
-	for _, mode := range []string{"cancel", "fail", "auth", "success"} {
+	for _, mode := range []string{"cancel", "fail", "auth", "success", "questions"} {
 		t.Run(mode, func(t *testing.T) {
 			p := newSSHPrompt(promptTestHosts(), "")
 			p.startSession = func(alias string) (*promptSession, error) {
@@ -156,15 +163,22 @@ func TestPromptSessionLifecycle(t *testing.T) {
 			}
 			require.NotNil(t, quit)
 			require.True(t, d.handoff)
-			code, interrupted, failure, err := s.resume()
+			code, interrupted, final, err := s.resume()
 			require.NoError(t, err)
 			require.False(t, interrupted)
+			if mode == "questions" {
+				require.NotNil(t, final.Questions)
+				require.Len(t, final.Questions.Items, maxLoginQuestions)
+				require.Len(t, final.Questions.Items[maxLoginQuestions-1].Text, maxQuestionBytes)
+			} else {
+				require.Nil(t, final.Questions)
+			}
 			if mode == "auth" {
 				require.Equal(t, kExitCodeLoginFailed, code)
-				require.Equal(t, "connection refused", failure)
+				require.Equal(t, "connection refused", final.Failure)
 			} else {
 				require.Zero(t, code)
-				require.Empty(t, failure)
+				require.Empty(t, final.Failure)
 			}
 		})
 	}

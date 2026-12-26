@@ -63,6 +63,7 @@ type sshParam struct {
 	loginComplete atomic.Bool
 	lastRead      atomic.Int64
 	jumpPath      []string
+	questions     *loginQuestions
 }
 
 func (p *sshParam) setNetworkAddressFamily(conn net.Conn) {
@@ -144,6 +145,14 @@ func canonicalizeHost(args *sshArgs, host string) (string, error) {
 	return host, nil
 }
 
+func localLoginName() (string, error) {
+	current, err := user.Current()
+	if err != nil {
+		return "", fmt.Errorf("get current user failed: %v", err)
+	}
+	return current.Username[strings.LastIndexByte(current.Username, '\\')+1:], nil
+}
+
 func getSshParam(args *sshArgs, proxy bool) (*sshParam, error) {
 	param := &sshParam{args: args}
 
@@ -189,15 +198,11 @@ func getSshParam(args *sshArgs, proxy bool) (*sshParam, error) {
 		if userName != "" {
 			param.user = userName
 		} else {
-			currentUser, err := user.Current()
+			name, err := localLoginName()
 			if err != nil {
-				return nil, fmt.Errorf("get current user failed: %v", err)
+				return nil, err
 			}
-			userName = currentUser.Username
-			if idx := strings.LastIndexByte(userName, '\\'); idx >= 0 {
-				userName = userName[idx+1:]
-			}
-			param.user = userName
+			param.user = name
 		}
 	}
 
@@ -786,6 +791,11 @@ func sshConnect(args *sshArgs) (*sshConnection, error) {
 
 	if childTerminal != nil {
 		childTerminal.target(param)
+		// Only the final host is initialized here. Jump hosts use their own
+		// sshParam and never share this collector.
+		if args.selectedAlias {
+			param.questions = &loginQuestions{Path: args.settings().configPath, Alias: args.Destination, User: param.user, Addr: param.addr}
+		}
 	}
 
 	// init log level

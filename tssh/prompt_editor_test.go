@@ -476,8 +476,8 @@ func TestPromptEditorAlignedColumnsAndFocus(t *testing.T) {
 					if strings.Contains(line, "› "+field.label) {
 						foundFocus = true
 						value := ansi.TruncateLeft(line, valueCol, "")
-						if field.forward != 0 {
-							assert.Contains(t, value, "↵", "forwarding fields open the rule editor")
+						if field.forward != 0 || field.key == "Answers" {
+							assert.Contains(t, value, "↵", "rule fields open a sub-editor")
 						} else if p.editor.values[focus] == "" {
 							assert.True(t, strings.HasPrefix(value, "▏"), "align value with heading for %s at %v", field.key, size)
 						} else {

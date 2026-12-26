@@ -291,7 +291,6 @@ func getPasswordAuthMethod(param *sshParam) ssh.AuthMethod {
 
 func readQuestionAnswerConfig(param *sshParam, idx int, question string) string {
 	qhex := hex.EncodeToString([]byte(question))
-	param.args.debug("the hex code for question '%s' is %s", question, qhex)
 	if answer := getSecretConfig(param, qhex); answer != "" {
 		return answer
 	}
@@ -309,13 +308,12 @@ func readQuestionAnswerConfig(param *sshParam, idx int, question string) string 
 	}
 
 	qkey := fmt.Sprintf("QuestionAnswer%d", idx)
-	param.args.debug("the configuration key for question '%s' is %s", question, qkey)
+	param.args.debug("checking keyboard-interactive question %d", idx)
 	if answer := getSecretConfig(param, qkey); answer != "" {
 		return answer
 	}
 
 	qsecret := fmt.Sprintf("TotpSecret%d", idx)
-	param.args.debug("the totp secret key for question '%s' is %s", question, qsecret)
 	if secret := getSecretConfig(param, qsecret); secret != "" {
 		if answer := getTotpCode(secret); answer != "" {
 			return answer
@@ -323,7 +321,6 @@ func readQuestionAnswerConfig(param *sshParam, idx int, question string) string 
 	}
 
 	qcmd := fmt.Sprintf("OtpCommand%d", idx)
-	param.args.debug("the otp command key for question '%s' is %s", question, qcmd)
 	if command := getSecretConfig(param, qcmd); command != "" {
 		if answer := getOtpCommandOutput(command, question); answer != "" {
 			return answer
@@ -348,7 +345,11 @@ func getKeyboardInteractiveAuthMethod(param *sshParam) ssh.AuthMethod {
 			var answers []string
 			for _, question := range questions {
 				idx++
-				if _, seen := questionSeen[question]; !seen {
+				_, seen := questionSeen[question]
+				if param.questions != nil {
+					param.questions.record(idx, question, seen)
+				}
+				if !seen {
 					questionSeen[question] = struct{}{}
 					answer := readQuestionAnswerConfig(param, idx, question)
 					if answer != "" {
@@ -359,10 +360,10 @@ func getKeyboardInteractiveAuthMethod(param *sshParam) ssh.AuthMethod {
 				} else if _, tried := questionTried[question]; tried {
 					if _, warned := questionWarned[question]; !warned {
 						questionWarned[question] = struct{}{}
-						param.args.warning("the question answer configuration of '%s' for '%s' is incorrect", question, param.args.Destination)
+						param.args.warning("keyboard-interactive question %d for '%s' was repeated after an automatic answer", idx, param.args.Destination)
 					}
 				}
-				secret, err := readSecret(fmt.Sprintf("(%s@%s) %s", param.user, param.host, strings.ReplaceAll(question, "\n", "\r\n")))
+				secret, err := readSecret(fmt.Sprintf("(%s@%s) %s", param.user, param.host, terminalQuestion(question)))
 				if err != nil {
 					return nil, err
 				}

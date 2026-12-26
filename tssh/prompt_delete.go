@@ -83,6 +83,9 @@ func (p *sshPrompt) deleteHost() {
 	}
 	cursor := p.cursor
 	userConfig, p.config = refreshed, refreshed
+	if p.questions != nil && p.questions.Alias == dialog.alias {
+		p.questions = nil
+	}
 	p.hosts = getAllHosts()
 	p.detailCache = nil
 	p.filterHosts()

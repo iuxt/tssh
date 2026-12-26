@@ -356,17 +356,20 @@ func TsshMain(argv []string) int {
 			return code
 		}
 		var interrupted bool
-		var failure string
-		code, interrupted, failure, err = prompt.connection.session.resume()
+		var final sessionEvent
+		code, interrupted, final, err = prompt.connection.session.resume()
 		prompt.connection = nil
 		if err != nil || interrupted {
 			return code
 		}
 		prompt.notice = ""
-		if failure != "" {
-			prompt.connection = &connectionDialog{failure: failure}
-		} else if code != 0 {
-			prompt.notice = fmt.Sprintf("%s 连接已结束（退出码 %d）", dest, code)
+		if final.Failure != "" {
+			prompt.connection = &connectionDialog{failure: final.Failure}
+		} else {
+			prompt.rememberQuestions(final.Questions)
+			if code != 0 {
+				prompt.notice = fmt.Sprintf("%s 连接已结束（退出码 %d）", dest, code)
+			}
 		}
 	}
 }
@@ -385,6 +388,10 @@ func sshStart(args *sshArgs) (int, error) {
 	takeSessionTerminal()
 	if childTerminal != nil {
 		childTerminal.loggedIn = true
+		if q := sshConn.param.questions; q != nil && !sshConn.param.control && (len(q.Items) > 0 || q.Skipped > 0) {
+			childTerminal.send(sessionEvent{Questions: q})
+			sshConn.param.questions = nil
+		}
 		_ = childTerminal.report.Close()
 	}
 

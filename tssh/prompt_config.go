@@ -26,7 +26,6 @@ package tssh
 
 import (
 	"maps"
-	"os/user"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,12 +39,9 @@ type promptConfigEntry struct {
 
 // Describe defaults computed at connection time without running commands.
 func promptRuntimeDefaults(alias string) map[string]string {
-	username := "当前本地用户"
-	if current, err := user.Current(); err == nil {
-		username = current.Username
-		if index := strings.LastIndexByte(username, '\\'); index >= 0 {
-			username = username[index+1:]
-		}
+	username, err := localLoginName()
+	if err != nil {
+		username = "当前本地用户"
 	}
 	crypto := ssh.Config{}
 	crypto.SetDefaults()
