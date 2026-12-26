@@ -33,7 +33,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/trzsz/ssh_config"
 )
 
 func promptTestHosts() []*sshHost {
@@ -168,7 +167,7 @@ func TestPromptSearchKeepsSelectedHost(t *testing.T) {
 }
 
 func TestPromptListShowsConfiguredDetailsWithoutChangingFocus(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host api\n HostName 10.0.1.2\n User deploy\n Port 2222\n GroupLabels 生产 API\n ProxyJump gate,edge\n ServerAliveInterval 30\n IdentityFile ~/.ssh/key\n RemoteCommand uptime\nHost gate\n HostName 10.0.0.1\n")
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: api, host: 10.0.1.2, user: deploy, port: 2222, tags: [生产, API], proxy_jump: \"gate,edge\", server_alive_interval: 30, identity_files: [~/.ssh/key], remote_command: uptime}\n  - {name: gate, host: 10.0.0.1}\n")
 	for _, width := range []int{80, 110} {
 		p.Update(tea.WindowSizeMsg{Width: width, Height: 24})
 		view := p.View().Content
@@ -297,7 +296,7 @@ func TestPromptLabeledHostsStayFlat(t *testing.T) {
 }
 
 func TestPromptHeaderVersion(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host 开发环境\n HostName dev.example.com\n")
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: 开发环境, host: dev.example.com}\n")
 	header := func() string {
 		t.Helper()
 		line, _, _ := strings.Cut(ansi.Strip(p.View().Content), "\n")
@@ -326,7 +325,7 @@ func TestPromptHeaderVersion(t *testing.T) {
 }
 
 func TestPromptPanelBorders(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host 开发环境\n HostName dev.example.com\n")
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: 开发环境, host: dev.example.com}\n")
 	checkPlain := func(split bool, bottom int) {
 		t.Helper()
 		lines := strings.Split(ansi.Strip(p.View().Content), "\n")
@@ -526,30 +525,20 @@ func TestPromptDetailsScrolling(t *testing.T) {
 }
 
 func TestPromptConfiguredDetailsAndToggle(t *testing.T) {
-	main, err := ssh_config.Decode(strings.NewReader(`Host *
-    User deploy
-    Port 22
-Host 开发环境
-    HostName dev.example.com
-`))
-	require.NoError(t, err)
-	extra, err := ssh_config.Decode(strings.NewReader(`Host *
-    EnableZmodem no
-    Password secret-value
-`))
+	main, err := parseConfig([]byte("version: 1\ndefaults: {user: deploy, port: 22, transfer: {zmodem: false}}\nhosts: [{name: 开发环境, host: dev.example.com, password: secret-value}]"))
 	require.NoError(t, err)
 	for _, width := range []int{100, 40} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			p := newSSHPrompt(promptTestHosts(), "")
-			p.config = &tsshConfig{config: main, exConfig: extra}
+			p.config = &tsshConfig{config: main}
 			p.Update(tea.WindowSizeMsg{Width: width, Height: 24})
 			pressPrompt(p, "f2")
 			configured := ansi.Strip(strings.Join(p.detailLines(), "\n"))
 			assert.Contains(t, configured, "主机别名")
-			assert.Contains(t, configured, "Port（配置）")
-			assert.Contains(t, configured, "User（配置）")
-			assert.Contains(t, configured, "EnableZmodem（扩展配置）")
-			assert.Contains(t, configured, "Password（扩展配置）")
+			assert.Contains(t, configured, "Port（全局）")
+			assert.Contains(t, configured, "User（全局）")
+			assert.Contains(t, configured, "EnableZmodem（全局）")
+			assert.Contains(t, configured, "Password（配置）")
 			assert.NotContains(t, configured, "secret-value")
 			assert.NotContains(t, configured, "默认")
 			assert.NotContains(t, configured, "未设置")

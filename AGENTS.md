@@ -1,14 +1,13 @@
 # Go 测试
 
-根目录、`third_party/ssh_config` 和 `third_party/trzsz-go` 是三个独立的 Go 模块。在根目录运行 `go test ./...` 不会覆盖后两个模块。提交前按 `.github/workflows/gotest.yml` 分别验证，从仓库根目录执行以下命令。
+根目录和 `third_party/trzsz-go` 是两个独立的 Go 模块。在根目录运行 `go test ./...` 不会覆盖后者。提交前按 `.github/workflows/gotest.yml` 分别验证，从仓库根目录执行以下命令。
 
 ```sh
 go test -count=1 ./...
-(cd third_party/ssh_config && go test -count=1 ./...)
 (cd third_party/trzsz-go && go test -count=1 ./...)
 ```
 
-Linux CI 对三个模块都启用 `-race`。修改并发或资源清理逻辑时，在支持竞态检测的环境中加上 `-race`。推送后检查 GitHub Actions 的 Linux、macOS 和 Windows 测试结果，交叉编译只能验证编译是否通过。
+Linux CI 对两个模块都启用 `-race`。修改并发或资源清理逻辑时，在支持竞态检测的环境中加上 `-race`。推送后检查 GitHub Actions 的 Linux、macOS 和 Windows 测试结果，交叉编译只能验证编译是否通过。
 
 ## 文件关闭断言
 

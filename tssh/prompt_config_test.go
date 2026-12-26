@@ -25,14 +25,10 @@ SOFTWARE.
 package tssh
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"github.com/trzsz/ssh_config"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -46,7 +42,7 @@ func promptEntryMap(entries []promptConfigEntry) map[string]promptConfigEntry {
 
 func TestPromptConfigDefaults(t *testing.T) {
 	entries := promptEntryMap(getPromptConfigEntries(&sshHost{Alias: "example"}, nil))
-	for key := range ssh_config.Defaults() {
+	for key := range configDefaults {
 		assert.Contains(t, entries, key)
 	}
 	assert.Equal(t, "example", entries["hostname"].value)
@@ -69,74 +65,16 @@ func TestPromptConfigDefaults(t *testing.T) {
 	assert.Equal(t, strings.Join(crypto.Ciphers, ","), entries["ciphers"].value)
 }
 
-func TestPromptConfigInheritanceIncludesAndExtensions(t *testing.T) {
-	included := filepath.Join(t.TempDir(), "hosts.conf")
-	require.NoError(t, os.WriteFile(included, []byte(`Host target
-    IdentityFile ~/.ssh/second
-    CustomIncluded included-value
-Host other
-    OnlyOther hidden-value
-`), 0600))
-	main, err := ssh_config.Decode(strings.NewReader(`Host target
-    HostName target.example.com
-    Port 2222
-    IdentityFile ~/.ssh/first
-    GroupLabels production
-    Password local-secret
-    EnableZmodem yes
-    EnableSessionLog no
-    EnableTerminalKeepAlive no
-    TerminalKeepAliveInterval 30
-    TerminalKeepAliveChars \x20
-Include "` + filepath.ToSlash(included) + `"
-Host *
-    User deploy
-    Port 22
-    IdentityFile ~/.ssh/common
-    LocalForward 8080 localhost:80
-    LocalForward 9090 localhost:90
-    GroupLabels east
-    CustomOption main-value
-`))
-	require.NoError(t, err)
-	extra, err := ssh_config.Decode(strings.NewReader(`Host target
-    Password extension-secret
-    EnableZmodem no
-    EnableSessionLog yes
-    EnableTerminalKeepAlive yes
-    TerminalKeepAliveInterval 90
-    TerminalKeepAliveChars \x20\b
-    GroupLabels database
-    CustomOption extension-value
-    PasswordCommand touch should-never-run
-    Port 9999
-`))
-	require.NoError(t, err)
-	config := &tsshConfig{config: main, exConfig: extra}
-	entries := promptEntryMap(getPromptConfigEntries(&sshHost{Alias: "target"}, config))
-	assert.Equal(t, "target.example.com", entries["hostname"].value)
-	assert.Equal(t, "2222", entries["port"].value)
-	assert.Equal(t, "配置", entries["port"].source)
+func TestPromptConfigInheritance(t *testing.T) {
+	p, _ := editorTestPrompt(t, "version: 1\ndefaults: {user: deploy, port: 22, session: {log: true}}\nprofiles: {prod: {port: 2200, identity_files: [first, second]}}\nhosts: [{name: target, profile: prod, session: {log: false}, set_env: [A=1, B=2], password: hidden}]")
+	entries := promptEntryMap(getPromptConfigEntries(p.currentHost(), p.config))
+	assert.Equal(t, "2200", entries["port"].value)
+	assert.Equal(t, "模板 prod", entries["port"].source)
 	assert.Equal(t, "deploy", entries["user"].value)
-	assert.Equal(t, "~/.ssh/first\n~/.ssh/second\n~/.ssh/common", entries["identityfile"].value)
-	assert.Equal(t, "8080 localhost:80\n9090 localhost:90", entries["localforward"].value)
-	assert.Equal(t, "database\nproduction\neast", entries["grouplabels"].value)
-	assert.Equal(t, "no", entries["enablezmodem"].value)
-	assert.Equal(t, "扩展配置", entries["enablezmodem"].source)
-	assert.Equal(t, "yes", entries["enablesessionlog"].value)
-	assert.Equal(t, "扩展配置", entries["enablesessionlog"].source)
-	assert.Equal(t, "yes", entries["enableterminalkeepalive"].value)
-	assert.Equal(t, "90", entries["terminalkeepaliveinterval"].value)
-	assert.Equal(t, `\x20\b`, entries["terminalkeepalivechars"].value)
-	for _, key := range []string{"enableterminalkeepalive", "terminalkeepaliveinterval", "terminalkeepalivechars"} {
-		assert.Equal(t, "扩展配置", entries[key].source)
-	}
-	assert.Equal(t, "included-value", entries["customincluded"].value)
-	assert.Equal(t, "extension-value", entries["customoption"].value)
-	assert.NotContains(t, entries, "onlyother")
+	assert.Equal(t, "first\nsecond", entries["identityfile"].value)
+	assert.Equal(t, "A=1\nB=2", entries["setenv"].value)
+	assert.Equal(t, "no", entries["enablesessionlog"].value)
 	assert.Equal(t, "••••••（已设置）", entries["password"].value)
-	assert.Equal(t, "••••••（已设置）", entries["passwordcommand"].value)
-	assert.Equal(t, "yes", entries["passwordauthentication"].value)
 }
 
 func TestPromptSecretFields(t *testing.T) {

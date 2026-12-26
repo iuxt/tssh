@@ -18,19 +18,51 @@ func TestControlMasterUsesActiveConfiguration(t *testing.T) {
 	defer func() { userConfig = previous }()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config")
-	included := filepath.Join(dir, "included")
-	require.NoError(t, os.WriteFile(included, []byte("Host prod\n IdentityFile ~/review-key\n EnableSessionLog yes\n EnableTerminalKeepAlive yes\n TerminalKeepAliveInterval 90\n TerminalKeepAliveChars abc\nHost other\n 6e616d653a20Command unused-secret-command\n"), 0600))
-	require.NoError(t, os.WriteFile(path, []byte("IgnoreUnknown ReviewCustom\nReviewCustom value\nInclude "+included+"\nHost prod\n HostName config-host\n User config-user\n Port 2200\n GroupLabels production\n ControlMaster auto\n ControlPath /tmp/review-%C\n PasswordCommand review-secret-command\n"), 0600))
+	require.NoError(t, os.WriteFile(path, []byte(`version: 1
+defaults:
+  port: 2222
+  identity_files: [~/default-key]
+profiles:
+  remote:
+    user: config-user
+    identity_files: [~/review-key]
+    control_master: auto
+    control_path: /tmp/review-%C
+    control_persist: 10m
+    compression: true
+hosts:
+  - name: prod
+    profile: remote
+    host: config-host
+    port: 2200
+    proxy_jump: other
+    session: {log: true, terminal_keep_alive: true}
+    password_command: review-secret-command
+    ctrl_expect: [{pattern: prompt, send: private-marker}]
+  - name: other
+    host: jump.example
+    user: jumper
+    hidden: true
+    password: private-marker
+`), 0600))
 	userConfig = &tsshConfig{configPath: path}
 	args := &sshArgs{Destination: "dest-user@prod:2300", originalDest: "dest-user@prod:2300"}
 	param, err := getSshParam(args, false)
 	require.NoError(t, err)
 	require.NoError(t, args.Option.UnmarshalText([]byte("Password=private-marker")))
 	require.NoError(t, args.Option.UnmarshalText([]byte("Compression=yes")))
-	argv := controlMasterArgs(param)
+	content, err := controlConfigContent(args)
+	require.NoError(t, err)
+	assert.NotContains(t, content, "private-marker")
+	assert.NotContains(t, content, "review-secret-command")
+	assert.NotContains(t, content, "EnableSessionLog")
+	wrapper := filepath.Join(dir, "wrapper config")
+	require.NoError(t, os.WriteFile(wrapper, []byte(content), 0600))
+	argv := controlMasterArgs(param, wrapper)
 	assert.NotContains(t, strings.Join(argv, " "), "private-marker")
 	assert.Contains(t, argv, "-ocompression=yes")
-	assert.Contains(t, argv, path)
+	assert.Contains(t, argv, wrapper)
+	assert.NotContains(t, argv, path)
 	assert.Contains(t, argv, "-oHostName=config-host")
 	assert.Contains(t, argv, "dest-user")
 	assert.Contains(t, argv, "2300")
@@ -38,8 +70,7 @@ func TestControlMasterUsesActiveConfiguration(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("OpenSSH unavailable for config validation")
 	}
-	// -G evaluates the child configuration without connecting or executing the
-	// remote command. Extensions in both the root and Include must be accepted.
+	// Evaluate without initiating a network connection.
 	out, err := exec.Command("ssh", append([]string{"-G"}, argv...)...).CombinedOutput()
 	require.NoError(t, err, string(out))
 	assert.Contains(t, string(out), "hostname config-host\n")
@@ -47,12 +78,12 @@ func TestControlMasterUsesActiveConfiguration(t *testing.T) {
 	assert.Contains(t, string(out), "port 2300\n")
 	assert.True(t, strings.Contains(string(out), "identityfile ~/review-key"))
 
-	// A ProxyJump child inherits only -F, so the extension rules must also
-	// live in the wrapper file rather than solely in the parent's argv.
-	content, err := controlConfigContent(args)
-	require.NoError(t, err)
-	wrapper := filepath.Join(dir, "wrapper config")
-	require.NoError(t, os.WriteFile(wrapper, []byte(content), 0600))
+	assert.Contains(t, string(out), "proxyjump other")
+	assert.NotContains(t, string(out), "identityfile ~/default-key")
+	assert.Contains(t, string(out), "controlpersist 600")
 	out, err = exec.Command("ssh", "-G", "-F", wrapper, "other").CombinedOutput()
 	require.NoError(t, err, string(out))
+	assert.Contains(t, string(out), "hostname jump.example")
+	assert.Contains(t, string(out), "port 2222")
+	assert.Contains(t, string(out), "identityfile ~/default-key")
 }

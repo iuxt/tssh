@@ -15,7 +15,7 @@ import (
 )
 
 func TestGatewayPortsOptionPrecedence(t *testing.T) {
-	editorTestPrompt(t, "Host a\n GatewayPorts yes\nHost b\n GatewayPorts no\n")
+	editorTestPrompt(t, "version: 1\nhosts:\n  - {name: a, gateway_ports: true}\n  - {name: b, gateway_ports: false}\n")
 	a := &sshArgs{Destination: "a"}
 	require.True(t, isGatewayPorts(a))
 	require.NoError(t, a.Option.UnmarshalText([]byte("GatewayPorts=no")))
@@ -52,7 +52,7 @@ func TestWindowsRedirectedBytes(t *testing.T) {
 }
 
 func TestSelectedAliasKeepsLiteralDestination(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host demo@prod demo:2345\n HostName saved.example\n User configured\n Port 1234\n")
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: demo@prod, host: saved.example, user: configured, port: 1234}\n  - {name: \"demo:2345\", host: saved.example, user: configured, port: 1234}\n")
 	require.Len(t, p.hosts, 2)
 	for _, host := range p.hosts {
 		param, err := getSshParam(&sshArgs{Destination: host.Alias, selectedAlias: true}, false)
@@ -70,11 +70,11 @@ func TestSelectedAliasKeepsLiteralDestination(t *testing.T) {
 
 func TestProxyJumpCycleAndDepth(t *testing.T) {
 	for _, tc := range []struct{ config, chain string }{
-		{"Host *\n ProxyJump jump\n", "prod -> jump -> jump"},
-		{"Host prod\n ProxyJump jump\nHost jump\n ProxyJump prod\n", "prod -> jump -> prod"},
-		{"Host prod\n ProxyJump prod\n", "prod -> prod"},
+		{"defaults: {proxy_jump: jump}", "prod -> jump -> jump"},
+		{"hosts: [{name: prod, proxy_jump: jump},{name: jump, proxy_jump: prod}]", "prod -> jump -> prod"},
+		{"hosts: [{name: prod, proxy_jump: prod}]", "prod -> prod"},
 	} {
-		_, path := editorTestPrompt(t, "Host *\n PreferredAuthentications password\n UserKnownHostsFile none\n GlobalKnownHostsFile none\n"+tc.config)
+		_, path := editorTestPrompt(t, "version: 1\n"+tc.config)
 		_, err := SshLogin(&SshArgs{Destination: "prod", ConfigFile: path})
 		require.ErrorContains(t, err, tc.chain)
 	}
@@ -112,7 +112,7 @@ func TestRequestTTYOnRedirectedInput(t *testing.T) {
 	previous := isTerminal
 	defer func() { isTerminal = previous }()
 	isTerminal = false
-	editorTestPrompt(t, "Host forced\n RequestTTY force\nHost normal\n RequestTTY yes\n")
+	editorTestPrompt(t, "version: 1\nhosts:\n  - {name: forced, request_tty: force}\n  - {name: normal, request_tty: yes}\n")
 	for _, host := range []string{"forced", "normal"} {
 		session := new(ptyTestSession)
 		param := &sshParam{args: &sshArgs{Destination: host}}
@@ -127,8 +127,8 @@ func TestRequestTTYOnRedirectedInput(t *testing.T) {
 	}
 }
 
-func TestDeleteHostLeavesMatchRulesOnly(t *testing.T) {
-	p, path := editorTestPrompt(t, "Host a\n HostName saved.example\nHost a\n User first\nMatch host a\n Port 2222\nMatch host phantom\n User other\n")
+func TestDeleteHostLeavesProfileAndDefaults(t *testing.T) {
+	p, path := editorTestPrompt(t, "version: 1\ndefaults: {port: 2222}\nprofiles: {base: {user: first}}\nhosts: [{name: a, profile: base}]")
 	require.Len(t, p.hosts, 1)
 	require.Equal(t, "2222", p.currentHost().Port)
 	require.Equal(t, "first", p.currentHost().User)
@@ -137,6 +137,6 @@ func TestDeleteHostLeavesMatchRulesOnly(t *testing.T) {
 	require.Empty(t, p.hosts)
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
-	require.Contains(t, string(content), "Match host a\n Port 2222")
+	require.Contains(t, string(content), "profiles:")
 	require.Equal(t, "2222", getConfig("a", "Port"))
 }

@@ -15,18 +15,18 @@ type terminalKeepAliveConfig struct {
 }
 
 func getTerminalKeepAliveConfig(args *sshArgs) (terminalKeepAliveConfig, error) {
-	if !isConfigYes(getExOptionConfig(args, "EnableTerminalKeepAlive")) {
+	if !isConfigYes(getOptionConfig(args, "EnableTerminalKeepAlive")) {
 		return terminalKeepAliveConfig{}, nil
 	}
 	config := terminalKeepAliveConfig{interval: time.Minute, chars: []byte(" ")}
-	if value := getExOptionConfig(args, "TerminalKeepAliveInterval"); value != "" {
+	if value := getOptionConfig(args, "TerminalKeepAliveInterval"); value != "" {
 		seconds, err := strconv.ParseUint(value, 10, 32)
 		if err != nil || seconds == 0 {
 			return terminalKeepAliveConfig{}, fmt.Errorf("TerminalKeepAliveInterval must be a positive number of seconds")
 		}
 		config.interval = time.Duration(seconds) * time.Second
 	}
-	if value := getExOptionConfig(args, "TerminalKeepAliveChars"); value != "" {
+	if value := getOptionConfig(args, "TerminalKeepAliveChars"); value != "" {
 		chars, err := decodeTerminalKeepAliveChars(value)
 		if err != nil {
 			return terminalKeepAliveConfig{}, err

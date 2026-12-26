@@ -438,7 +438,7 @@ func sshStart(args *sshArgs) (int, error) {
 	sshX11Forward(sshConn)
 
 	// set terminal title
-	switch strings.ToLower(getExOptionConfig(args, "SetTerminalTitle")) {
+	switch strings.ToLower(getOptionConfig(args, "SetTerminalTitle")) {
 	case "yes", "true":
 		setTerminalTitle(args.Destination)
 	}

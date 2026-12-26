@@ -36,7 +36,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/trzsz/ssh_config"
+	"gopkg.in/yaml.v3"
 )
 
 func editorTestPrompt(t *testing.T, content string) (*sshPrompt, string) {
@@ -47,6 +47,7 @@ func editorTestPrompt(t *testing.T, content string) (*sshPrompt, string) {
 	t.Cleanup(func() { userConfig = previous })
 	userConfig = &tsshConfig{configPath: path}
 	p := newSSHPrompt(getAllHosts(), "")
+	require.NoError(t, userConfig.loadErr)
 	p.config = userConfig
 	return p, path
 }
@@ -68,7 +69,7 @@ func setEditorField(t *testing.T, e *hostConfigEditor, key, value string) {
 }
 
 func TestPromptSessionLogSwitch(t *testing.T) {
-	p, path := editorTestPrompt(t, "Host server\n HostName server.example\nHost *\n EnableSessionLog yes\n")
+	p, path := editorTestPrompt(t, "version: 1\ndefaults: {session: {log: true}}\nhosts: [{name: server, host: server.example}]\n")
 	p.openEditor(false)
 	require.NotNil(t, p.editor)
 	setEditorField(t, p.editor, "EnableSessionLog", "")
@@ -77,10 +78,10 @@ func TestPromptSessionLogSwitch(t *testing.T) {
 	assert.Equal(t, "no", p.editor.values[p.editor.focus])
 	pressPrompt(p, "ctrl+s")
 	require.Nil(t, p.editor, p.notice)
-	assert.Equal(t, "no", getExConfig("server", "EnableSessionLog"))
+	assert.Equal(t, "no", getConfig("server", "EnableSessionLog"))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Contains(t, string(data), "EnableSessionLog no")
+	assert.Contains(t, string(data), "log: false")
 	entries := promptEntryMap(getPromptConfigEntries(p.currentHost(), userConfig))
 	assert.Equal(t, "no", entries["enablesessionlog"].value)
 	assert.Equal(t, "配置", entries["enablesessionlog"].source)
@@ -90,7 +91,7 @@ func TestPromptSessionLogSwitch(t *testing.T) {
 	assert.Equal(t, "yes", p.editor.values[p.editor.focus])
 	pressPrompt(p, "ctrl+s")
 	require.Nil(t, p.editor, p.notice)
-	assert.Equal(t, "yes", getExConfig("server", "EnableSessionLog"))
+	assert.Equal(t, "yes", getConfig("server", "EnableSessionLog"))
 	p.openEditor(false)
 	setEditorField(t, p.editor, "EnableSessionLog", "invalid")
 	pressPrompt(p, "ctrl+s")
@@ -99,7 +100,7 @@ func TestPromptSessionLogSwitch(t *testing.T) {
 	setEditorField(t, p.editor, "EnableSessionLog", "")
 	pressPrompt(p, "ctrl+s")
 	require.Nil(t, p.editor, p.notice)
-	assert.Equal(t, "yes", getExConfig("server", "EnableSessionLog"), "clearing restores inheritance")
+	assert.Equal(t, "yes", getConfig("server", "EnableSessionLog"), "clearing restores inheritance")
 }
 
 func TestPromptBooleanSpaceSwitches(t *testing.T) {
@@ -110,7 +111,7 @@ func TestPromptBooleanSpaceSwitches(t *testing.T) {
 		{"EnableDragFile", "yes"}, {"EnableTerminalKeepAlive", "yes"},
 	} {
 		t.Run(field.key, func(t *testing.T) {
-			p, _ := editorTestPrompt(t, "Host server\n HostName server.example\n")
+			p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: server, host: server.example}\n")
 			p.openEditor(false)
 			setEditorField(t, p.editor, field.key, "")
 			assert.Contains(t, ansi.Strip(p.editorView().Content), "空格切换")
@@ -128,7 +129,12 @@ func TestPromptBooleanSpaceSwitches(t *testing.T) {
 			assert.Equal(t, 3, p.editor.caret)
 		})
 		t.Run(field.key+"/inherited", func(t *testing.T) {
-			p, _ := editorTestPrompt(t, "Host server\n HostName server.example\nHost *\n "+strings.ToLower(field.key)+" yes\n")
+			var defaults yaml.Node
+			defaults.Kind = yaml.MappingNode
+			require.NoError(t, setEditorOption(&defaults, strings.ToLower(field.key), []string{"yes"}))
+			data, err := yaml.Marshal(&defaults)
+			require.NoError(t, err)
+			p, _ := editorTestPrompt(t, "version: 1\nhosts: [{name: server}]\ndefaults:\n  "+strings.ReplaceAll(string(data), "\n", "\n  "))
 			p.openEditor(false)
 			setEditorField(t, p.editor, field.key, "")
 			pressPrompt(p, "space")
@@ -147,7 +153,7 @@ func TestPromptBooleanSpaceSwitches(t *testing.T) {
 }
 
 func TestPromptTerminalKeepAliveSettings(t *testing.T) {
-	p, path := editorTestPrompt(t, "Host server\n HostName server.example\nHost *\n TerminalKeepAliveInterval 90\n")
+	p, path := editorTestPrompt(t, "version: 1\ndefaults: {session: {terminal_keep_alive_interval: 90}}\nhosts: [{name: server, host: server.example}]\n")
 	p.openEditor(false)
 	setEditorField(t, p.editor, "EnableTerminalKeepAlive", "")
 	assert.Contains(t, ansi.Strip(p.editorView().Content), "自动发送保活字符")
@@ -159,7 +165,7 @@ func TestPromptTerminalKeepAliveSettings(t *testing.T) {
 	require.Nil(t, p.editor, p.notice)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Contains(t, string(data), `TerminalKeepAliveChars \x20\b`)
+	assert.Contains(t, string(data), `terminal_keep_alive_chars: \x20\b`)
 	config, err := getTerminalKeepAliveConfig(&sshArgs{Destination: "server"})
 	require.NoError(t, err)
 	assert.Equal(t, 30*time.Second, config.interval)
@@ -188,7 +194,7 @@ func TestPromptTerminalKeepAliveRejectsInvalidSettings(t *testing.T) {
 		{"TerminalKeepAliveChars", `\x2`},
 	} {
 		t.Run(test.key+"/"+test.value, func(t *testing.T) {
-			original := "Host server\n HostName server.example\n"
+			original := "version: 1\nhosts:\n  - {name: server, host: server.example}\n"
 			p, path := editorTestPrompt(t, original)
 			p.openEditor(false)
 			setEditorField(t, p.editor, test.key, test.value)
@@ -213,7 +219,7 @@ func TestPromptSpaceCyclesMultipleChoices(t *testing.T) {
 		{"DragFileUploadCommand", []string{"", "trz", "rz", "trz"}},
 	} {
 		t.Run(field.key, func(t *testing.T) {
-			p, _ := editorTestPrompt(t, "Host server\n HostName server.example\n")
+			p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: server, host: server.example}\n")
 			p.openEditor(false)
 			setEditorField(t, p.editor, field.key, field.values[0])
 			for _, value := range field.values[1:] {
@@ -230,15 +236,30 @@ func TestPromptSpaceCyclesMultipleChoices(t *testing.T) {
 	}
 }
 
-func TestPromptChoiceUsesExtensionAndPreservesTextSpaces(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host server\n EnableZmodem no\n")
-	extra, err := ssh_config.Decode(strings.NewReader("Host server\n enablezmodem yes\n"))
-	require.NoError(t, err)
-	p.config.exConfig = extra
+func TestPromptPendingProfileToggle(t *testing.T) {
+	p, _ := editorTestPrompt(t, "version: 1\nprofiles: {logged: {session: {log: true}}}\n")
+	p.openEditor(true)
+	setEditorField(t, p.editor, "Host", "server")
+	setEditorField(t, p.editor, "Profile", "logged")
+	setEditorField(t, p.editor, "EnableSessionLog", "")
+	pressPrompt(p, "space")
+	require.Equal(t, "no", p.editor.values[p.editor.focus])
+	pressPrompt(p, "ctrl+s")
+	require.Nil(t, p.editor)
+	require.Equal(t, "no", getConfig("server", "EnableSessionLog"))
+	p.openEditor(false)
+	setEditorField(t, p.editor, "EnableSessionLog", "")
+	p.saveEditor()
+	require.Nil(t, p.editor)
+	require.Equal(t, "yes", getConfig("server", "EnableSessionLog"))
+}
+
+func TestPromptChoiceUsesProfileAndPreservesTextSpaces(t *testing.T) {
+	p, _ := editorTestPrompt(t, "version: 1\nprofiles: {test: {transfer: {zmodem: true}}}\nhosts: [{name: server, profile: test}]")
 	p.openEditor(false)
 	setEditorField(t, p.editor, "EnableZmodem", "")
 	pressPrompt(p, "space")
-	assert.Equal(t, "no", p.editor.values[p.editor.focus], "extension overrides the main file")
+	assert.Equal(t, "no", p.editor.values[p.editor.focus], "inherit from profile")
 	setEditorField(t, p.editor, "ProxyCommand", "ssh")
 	pressPrompt(p, "space")
 	assert.Equal(t, "ssh ", p.editor.values[p.editor.focus])
@@ -248,14 +269,14 @@ func TestPromptChoiceUsesExtensionAndPreservesTextSpaces(t *testing.T) {
 }
 
 func TestPromptCreateHostBeforeInheritedDefaults(t *testing.T) {
-	p, path := editorTestPrompt(t, "# original\nUser default-user\nPort 2222\nHost existing\n    HostName old.example\n")
+	p, path := editorTestPrompt(t, "# original\nversion: 1\ndefaults: {user: default-user, port: 2222}\nhosts: [{name: existing, host: old.example}]\n")
 	p.openEditor(true)
 	require.NotNil(t, p.editor)
 	setEditorField(t, p.editor, "Host", "开发新主机")
 	setEditorField(t, p.editor, "HostName", "new.example")
 	setEditorField(t, p.editor, "User", "ubuntu")
 	setEditorField(t, p.editor, "Port", "22")
-	setEditorField(t, p.editor, "IdentityFile", "~/.ssh/key1\n\"~/keys/key two\"")
+	setEditorField(t, p.editor, "IdentityFile", "~/.ssh/key1\n~/keys/key two")
 	setEditorField(t, p.editor, "LocalForward", "8080 localhost:80\n9090 localhost:90")
 	setEditorField(t, p.editor, "EnableOSC52", "yes")
 	p.saveEditor()
@@ -270,14 +291,14 @@ func TestPromptCreateHostBeforeInheritedDefaults(t *testing.T) {
 	assert.Equal(t, []string{"8080 localhost:80", "9090 localhost:90"}, getAllConfig("开发新主机", "LocalForward"))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Contains(t, string(data), "Host *\n# original\nUser default-user\n")
+	assert.Contains(t, string(data), "# original")
 	assert.Contains(t, ansi.Strip(p.View().Content), "已保存")
 }
 
 func TestPromptCreateMissingConfigAndDuplicateAlias(t *testing.T) {
 	p, path := editorTestPrompt(t, "")
 	require.NoError(t, os.Remove(path))
-	p.config.configPath = filepath.Join(filepath.Dir(path), "new-directory", "config")
+	p.config = &tsshConfig{configPath: filepath.Join(filepath.Dir(path), "new-directory", "config.yaml")}
 	p.openEditor(true)
 	require.NotNil(t, p.editor)
 	setEditorField(t, p.editor, "Host", "new")
@@ -296,12 +317,13 @@ func TestPromptCreateMissingConfigAndDuplicateAlias(t *testing.T) {
 	assert.Contains(t, p.editor.err, "别名已存在")
 }
 
-func TestPromptEditPreservesOtherAliasesCommentsAndMatch(t *testing.T) {
-	original := "# top\r\nHost one two # shared\r\n\tHostName=old.example\r\n\tUser root # user note\r\n\tCustomOption custom # custom note\r\n\tIdentityFile ~/.ssh/one\r\n\tIdentityFile ~/.ssh/two\r\n\r\nMatch exec \"false\"\r\n  UnknownKey keep-me\r\nHost *\r\n  ServerAliveInterval 15\r\n"
+func TestPromptEditPreservesCommentsAndProfile(t *testing.T) {
+	original := "# top\r\nversion: 1\r\nprofiles:\r\n  common: {user: root}\r\nhosts:\r\n  - name: one\r\n    profile: common\r\n    user: test # user note\r\n    identity_files: [~/.ssh/one, ~/.ssh/two]\r\n  - name: two # untouched\r\n    profile: common\r\n"
 	p, path := editorTestPrompt(t, original)
 	p.openEditor(false)
 	require.NotNil(t, p.editor)
-	assert.Equal(t, "~/.ssh/one\n~/.ssh/two", p.editor.values[5])
+	value, _ := p.editor.value("IdentityFile")
+	assert.Equal(t, "~/.ssh/one\n~/.ssh/two", value)
 	setEditorField(t, p.editor, "User", "ubuntu")
 	setEditorField(t, p.editor, "LocalForward", "8000 localhost:80\n9000 localhost:90")
 	p.saveEditor()
@@ -312,146 +334,15 @@ func TestPromptEditPreservesOtherAliasesCommentsAndMatch(t *testing.T) {
 	assert.Empty(t, getAllConfig("two", "LocalForward"))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	text := string(data)
-	assert.Contains(t, text, "# user note")
-	assert.Contains(t, text, "\tCustomOption custom # custom note\r\n")
-	assert.Contains(t, text, "Match exec \"false\"\r\n  UnknownKey keep-me\r\n")
-	assert.NotContains(t, strings.ReplaceAll(text, "\r\n", ""), "\n")
-}
-
-func TestPromptEditIncludeSource(t *testing.T) {
-	p, main := editorTestPrompt(t, "")
-	included := filepath.Join(filepath.Dir(main), "included")
-	original := "Host included-host\n  HostName inside.example\n  User root\n"
-	require.NoError(t, os.WriteFile(included, []byte(original), 0600))
-	mainText := "Include \"" + filepath.ToSlash(included) + "\"\nHost outside\n HostName outside.example\n"
-	require.NoError(t, os.WriteFile(main, []byte(mainText), 0600))
-	userConfig = &tsshConfig{configPath: main}
-	p.config = userConfig
-	p.hosts = getAllHosts()
-	p.filterHosts()
-	require.Equal(t, "included-host", p.currentHost().Alias)
-	p.openEditor(false)
-	require.NotNil(t, p.editor)
-	resolved, err := filepath.EvalSymlinks(included)
-	require.NoError(t, err)
-	assert.Equal(t, resolved, p.editor.document.path)
-	setEditorField(t, p.editor, "User", "ubuntu")
-	p.saveEditor()
-	require.Nil(t, p.editor)
-	assert.Equal(t, "ubuntu", getConfig("included-host", "User"))
-	data, err := os.ReadFile(main)
-	require.NoError(t, err)
-	assert.Equal(t, mainText, string(data))
-}
-
-func TestPromptEditSharedWildcardBlock(t *testing.T) {
-	for _, alias := range []string{"prod", "prod-renamed"} {
-		t.Run(alias, func(t *testing.T) {
-			p, _ := editorTestPrompt(t, "Host prod prod* !prod-excluded\n"+
-				" User root\n LocalForward 8080 localhost:80\n RemoteForward 9000 localhost:90\n"+
-				" IdentityFile ~/.ssh/prod\n Password old-password\n")
-			p.openEditor(false)
-			require.NotNil(t, p.editor)
-			setEditorField(t, p.editor, "Host", alias)
-			setEditorField(t, p.editor, "User", "ubuntu")
-			setEditorField(t, p.editor, "Password", "")
-			p.saveEditor()
-			require.Nil(t, p.editor)
-			assert.Equal(t, "ubuntu", getConfig(alias, "User"))
-			assert.Empty(t, getConfig(alias, "Password"))
-			for key, value := range map[string]string{
-				"LocalForward": "8080 localhost:80", "RemoteForward": "9000 localhost:90",
-				"IdentityFile": "~/.ssh/prod",
-			} {
-				assert.Equal(t, []string{value}, getAllConfig(alias, key), key)
-				assert.Equal(t, []string{value}, getAllConfig("prod-other", key), key)
-			}
-			assert.Equal(t, "root", getConfig("prod-other", "User"))
-			assert.Equal(t, "old-password", getConfig("prod-other", "Password"))
-			assert.Empty(t, getAllConfig("prod-excluded", "LocalForward"))
-			require.Len(t, p.hosts, 1, "negative patterns must not appear as hosts")
-			assert.Equal(t, alias, p.currentHost().Alias)
-			p.openEditor(false)
-			require.NotNil(t, p.editor)
-			setEditorField(t, p.editor, "User", "")
-			p.saveEditor()
-			require.Nil(t, p.editor)
-			assert.Empty(t, getConfig(alias, "User"), "cleared fields must not return from the split block")
-		})
-	}
-}
-
-func TestPromptEditDuplicateAliasUsesIncludeOrder(t *testing.T) {
-	for _, scenario := range []string{"include-first", "main-first", "nested", "glob", "inactive", "repeated", "excluded-block", "match"} {
-		t.Run(scenario, func(t *testing.T) {
-			p, main := editorTestPrompt(t, "")
-			dir := filepath.Dir(main)
-			first, second, nested := filepath.Join(dir, "z.conf"), filepath.Join(dir, "a.conf"), filepath.Join(dir, "nested")
-			quote := func(path string) string { return "\"" + filepath.ToSlash(path) + "\"" }
-			include := "Include " + quote(first) + " " + quote(second) + "\n"
-			files := map[string]string{
-				main:   include + "Host prod\n User main-user\n",
-				first:  "Host prod\n User first-user\n",
-				second: "Host prod\n User second-user\n",
-				nested: "Host prod\n User nested-user\n",
-			}
-			selected, initialUser := first, "first-user"
-			switch scenario {
-			case "main-first":
-				files[main] = "Host prod\n User main-user\nHost *\n" + include
-				selected, initialUser = main, "main-user"
-			case "nested":
-				files[first] = "Include " + quote(nested) + "\n" + files[first]
-				selected, initialUser = nested, "nested-user"
-			case "glob":
-				files[main] = "Include " + quote(filepath.Join(dir, "*.conf")) + "\nHost prod\n User main-user\n"
-				selected, initialUser = second, "second-user"
-			case "inactive":
-				files[main] = "Host other\n" + include + "Host prod\n User main-user\n"
-				selected, initialUser = main, "main-user"
-			case "repeated":
-				files[main] = "Host other\n" + include + "Host *\n" + files[main]
-			case "excluded-block":
-				files[main] = "Host prod !prod\n User ignored-user\nHost *\n" + files[main]
-			case "match":
-				files[main] = "Match host prod\n" + files[main]
-			}
-			for path, content := range files {
-				require.NoError(t, os.WriteFile(path, []byte(content), 0600))
-			}
-			userConfig = &tsshConfig{configPath: main}
-			p.config = userConfig
-			p.hosts = getAllHosts()
-			p.keywords = "prod"
-			p.filterHosts()
-			require.Equal(t, initialUser, getConfig("prod", "User"))
-			p.openEditor(false)
-			require.NotNil(t, p.editor)
-			resolved, err := filepath.EvalSymlinks(selected)
-			require.NoError(t, err)
-			assert.Equal(t, resolved, p.editor.document.path)
-			value, _ := p.editor.value("User")
-			assert.Equal(t, initialUser, value)
-			setEditorField(t, p.editor, "User", "ubuntu")
-			p.saveEditor()
-			require.Nil(t, p.editor)
-			assert.Equal(t, "ubuntu", getConfig("prod", "User"))
-			for path, content := range files {
-				data, err := os.ReadFile(path)
-				require.NoError(t, err)
-				if path != selected {
-					assert.Equal(t, content, string(data), "unselected source %s", path)
-				}
-			}
-		})
-	}
+	assert.Contains(t, string(data), "# user note")
+	assert.Contains(t, string(data), "# untouched")
+	assert.NotContains(t, strings.ReplaceAll(string(data), "\r\n", ""), "\n")
 }
 
 func TestPromptPasswordPreservedReplacedAndRemoved(t *testing.T) {
 	encoded, err := encodeSecret([]byte("old-password"))
 	require.NoError(t, err)
-	p, path := editorTestPrompt(t, "Host secret-host\n  encPassword "+encoded+"\n  Password old-plain\n  PasswordCommand never-executed\n")
+	p, path := editorTestPrompt(t, "version: 1\nhosts:\n  - name: secret-host\n    enc_password: "+encoded+"\n    password: old-plain\n    password_command: never-executed\n")
 	p.openEditor(false)
 	assert.NotContains(t, p.editorView().Content, encoded)
 	assert.NotContains(t, p.editorView().Content, "old-plain")
@@ -468,14 +359,11 @@ func TestPromptPasswordPreservedReplacedAndRemoved(t *testing.T) {
 	assert.NotContains(t, p.editorView().Content, password)
 	p.saveEditor()
 	require.Nil(t, p.editor)
-	config := userConfig.config
-	raw, err := config.Get("secret-host", "encPassword")
-	require.NoError(t, err)
+	raw := getConfig("secret-host", "encPassword")
 	decoded, err := decodeSecret(raw)
 	require.NoError(t, err)
 	assert.Equal(t, password, decoded)
-	plain, err := config.Get("secret-host", "Password")
-	require.NoError(t, err)
+	plain := getConfig("secret-host", "Password")
 	assert.Empty(t, plain)
 	p.openEditor(false)
 	setEditorField(t, p.editor, "Password", "")
@@ -493,7 +381,7 @@ func TestPromptEditorRejectsInvalidInputAndExternalChanges(t *testing.T) {
 		{"EnableDragFile", "maybe"},
 	} {
 		t.Run(invalid.key+invalid.value, func(t *testing.T) {
-			original := "Host server\n HostName example.com\n"
+			original := "version: 1\nhosts:\n  - {name: server, host: example.com}\n"
 			p, path := editorTestPrompt(t, original)
 			p.openEditor(false)
 			setEditorField(t, p.editor, invalid.key, invalid.value)
@@ -505,10 +393,10 @@ func TestPromptEditorRejectsInvalidInputAndExternalChanges(t *testing.T) {
 			assert.Equal(t, original, string(data))
 		})
 	}
-	p, path := editorTestPrompt(t, "Host server\n User root\n")
+	p, path := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: server, user: root}\n")
 	p.openEditor(false)
 	setEditorField(t, p.editor, "User", "ubuntu")
-	concurrent := "Host server\n User external\n"
+	concurrent := "version: 1\nhosts:\n  - {name: server, user: external}\n"
 	require.NoError(t, os.WriteFile(path, []byte(concurrent), 0600))
 	p.saveEditor()
 	require.NotNil(t, p.editor)
@@ -519,7 +407,7 @@ func TestPromptEditorRejectsInvalidInputAndExternalChanges(t *testing.T) {
 }
 
 func TestPromptEditorUnicodeKeysPasteCancelAndLayout(t *testing.T) {
-	p, path := editorTestPrompt(t, "Host server\n User root\n")
+	p, path := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: server, user: root}\n")
 	pressPrompt(p, "n")
 	require.NotNil(t, p.editor)
 	pressPrompt(p, "中文q/?")
@@ -553,7 +441,7 @@ func TestPromptEditorUnicodeKeysPasteCancelAndLayout(t *testing.T) {
 	assert.Nil(t, p.editor)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, "Host server\n User root\n", string(data))
+	assert.Equal(t, "version: 1\nhosts:\n  - {name: server, user: root}\n", string(data))
 	pressPrompt(p, "e")
 	require.NotNil(t, p.editor)
 	setEditorField(t, p.editor, "User", "ubuntu")
@@ -563,7 +451,7 @@ func TestPromptEditorUnicodeKeysPasteCancelAndLayout(t *testing.T) {
 }
 
 func TestPromptEditorAlignedColumnsAndFocus(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host 开发主机\n User root\n")
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: 开发主机, user: root}\n")
 	for _, create := range []bool{false, true} {
 		p.openEditor(create)
 		require.NotNil(t, p.editor)
@@ -610,7 +498,7 @@ func TestPromptEditorAlignedColumnsAndFocus(t *testing.T) {
 }
 
 func TestPromptEditorDirectiveFollowsFocus(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host web\n HostName 10.0.0.1\n PasswordCommand secret-helper\n")
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: web, host: 10.0.0.1, password_command: secret-helper}\n")
 	pressPrompt(p, "e")
 	pressPrompt(p, "tab")
 	for _, size := range [][2]int{{120, 24}, {40, 12}, {60, 8}} {
@@ -669,7 +557,7 @@ func TestHostConfigSymlinkAndNoOp(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink creation requires Windows privileges")
 	}
-	p, path := editorTestPrompt(t, "Host one two\n  User root\n")
+	p, path := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: one, user: root}\n  - {name: two, user: root}\n")
 	link := filepath.Join(filepath.Dir(path), "config-link")
 	require.NoError(t, os.Symlink(path, link))
 	p.config.configPath = link
@@ -677,7 +565,7 @@ func TestHostConfigSymlinkAndNoOp(t *testing.T) {
 	require.NotNil(t, p.editor)
 	content, err := p.editor.content()
 	require.NoError(t, err)
-	assert.Equal(t, "Host one two\n  User root\n", string(content))
+	assert.Equal(t, "version: 1\nhosts:\n  - {name: one, user: root}\n  - {name: two, user: root}\n", string(content))
 	setEditorField(t, p.editor, "User", "ubuntu")
 	p.saveEditor()
 	require.Nil(t, p.editor)
@@ -689,7 +577,7 @@ func TestHostConfigSymlinkAndNoOp(t *testing.T) {
 }
 
 func TestPromptRenameAndClearRevertsToInheritedValue(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host old\n User root\nHost taken\n User another\nHost *\n User inherited\n")
+	p, _ := editorTestPrompt(t, "version: 1\ndefaults: {user: inherited}\nhosts: [{name: old, user: root}, {name: taken, user: another}]\n")
 	p.openEditor(false)
 	setEditorField(t, p.editor, "Host", "taken")
 	p.saveEditor()
@@ -701,12 +589,12 @@ func TestPromptRenameAndClearRevertsToInheritedValue(t *testing.T) {
 	require.Nil(t, p.editor)
 	assert.Equal(t, "renamed", p.currentHost().Alias)
 	assert.Equal(t, "inherited", getConfig("renamed", "User"))
-	_, err := ssh_config.Decode(strings.NewReader(p.config.config.String()))
+	_, err := parseConfig(p.config.original)
 	require.NoError(t, err)
 }
 
 func TestPromptLetterShortcutsRespectInputAndHelp(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host server\n User root\n")
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: server, user: root}\n")
 	for _, key := range []string{"n", "N"} {
 		pressPrompt(p, key)
 		require.NotNil(t, p.editor)
@@ -753,7 +641,7 @@ func TestPromptLetterShortcutsRespectInputAndHelp(t *testing.T) {
 }
 
 func TestPromptForwardEditorCreateRules(t *testing.T) {
-	const original = "Host existing\n HostName existing.example\n"
+	const original = "version: 1\nhosts:\n  - {name: existing, host: existing.example}\n"
 	p, path := editorTestPrompt(t, original)
 	p.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	pressPrompt(p, "n")
@@ -836,7 +724,7 @@ func TestPromptForwardEditorCreateRules(t *testing.T) {
 }
 
 func TestPromptForwardEditorPreservesExistingRulesAndSupportsRawPaste(t *testing.T) {
-	const original = "Host dev\n LocalForward :8080 localhost/80 # existing\n LocalForward /tmp/listen /tmp/target\n LocalForward %p localhost:81\n"
+	const original = "version: 1\nhosts:\n  - {name: dev, forwards: [{type: local, listen: \":8080\", target: localhost/80}, {type: local, listen: /tmp/listen, target: /tmp/target}, {type: local, listen: \"%p\", target: \"localhost:81\"}]}\n"
 	p, path := editorTestPrompt(t, original)
 	pressPrompt(p, "e")
 	pressPrompt(p, "f5")
@@ -872,7 +760,7 @@ func TestPromptForwardEditorPreservesExistingRulesAndSupportsRawPaste(t *testing
 }
 
 func TestPromptForwardEditorFitsTerminalAndRetainsCaret(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host dev\n LocalForward 8080 localhost:80\n")
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: dev, forwards: [{type: local, listen: 8080, target: \"localhost:80\"}]}\n")
 	pressPrompt(p, "e")
 	pressPrompt(p, "f5")
 	pressPrompt(p, "enter")
@@ -895,7 +783,7 @@ func TestPromptForwardEditorFitsTerminalAndRetainsCaret(t *testing.T) {
 }
 
 func TestPromptForwardEditorRouteLayout(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host dev\n RemoteForward 127.0.0.1:2222 localhost:8888\n")
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: dev, forwards: [{type: remote, listen: \"127.0.0.1:2222\", target: \"localhost:8888\"}]}\n")
 	pressPrompt(p, "e")
 	pressPrompt(p, "f5")
 	pressPrompt(p, "down")
@@ -936,7 +824,7 @@ func TestPromptForwardEditorRouteLayout(t *testing.T) {
 }
 
 func TestPromptForwardEditorMatchesHostFrame(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host dev\n LocalForward 8080 localhost:80\n RemoteForward 2222 localhost:8888\n DynamicForward 127.0.0.1:1080\n")
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: dev, forwards: [{type: local, listen: 8080, target: \"localhost:80\"}, {type: remote, listen: 2222, target: \"localhost:8888\"}, {type: dynamic, listen: \"127.0.0.1:1080\"}]}\n")
 	pressPrompt(p, "e")
 	pressPrompt(p, "f5")
 	for _, key := range []string{"LocalForward", "RemoteForward", "DynamicForward"} {
@@ -992,7 +880,7 @@ func TestPromptForwardEditorMatchesHostFrame(t *testing.T) {
 }
 
 func TestPromptForwardEditorScrollAndLongRoute(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host dev\n"+strings.Repeat(" LocalForward 8080 localhost:80\n", 20))
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n- name: dev\n  forwards:\n"+strings.Repeat("  - {type: local, listen: 8080, target: localhost:80}\n", 20))
 	p.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	pressPrompt(p, "e")
 	pressPrompt(p, "f5")

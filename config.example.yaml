@@ -1,0 +1,98 @@
+# 保存到 ~/.tssh/config.yaml，或通过 tssh -F /path/to/config.yaml 加载。
+version: 1
+
+# defaults 也用于直接输入的地址。避免在这里填写密码或自动交互指令。
+defaults:
+  port: 22
+  connect_timeout: 10
+  server_alive_interval: 30
+  server_alive_count_max: 3
+  strict_host_key_checking: ask
+  forward_agent: false
+  transfer:
+    trzsz: true
+    zmodem: true
+    drag_file: false
+    upload_command: trz
+    # upload_path: ~/Downloads
+    # download_path: ~/Downloads
+    # progress_color_pair: B14FFF 00FFA3
+  session:
+    log: false
+    osc52: false
+    terminal_keep_alive: false
+    terminal_keep_alive_interval: 60
+    terminal_keep_alive_chars: '\x20'
+
+# 模板按名称引用。单个字段可以覆盖，数组整体替换，[] 清空继承的数组。
+profiles:
+  production:
+    user: deploy
+    proxy_jump: bastion
+    identities_only: true
+    identity_files:
+      - ~/.ssh/id_ed25519
+  multiplex:
+    # 仅 Unix。请先创建权限为 0700 的 ~/.tssh 目录。
+    control_master: auto
+    control_path: ~/.tssh/cm-%C
+    control_persist: 10m
+    compression: true
+
+# 列表顺序就是登录界面的显示顺序。name 唯一，省略 host 时使用 name。
+hosts:
+  - name: bastion
+    host: bastion.example.com
+    user: jump
+    tags: [生产, 网关]
+    # hidden: true
+
+  - name: web01
+    host: 192.0.2.11
+    profile: production
+    tags: [生产, Web]
+    session:
+      log: true
+    forwards:
+      - type: local
+        listen: 127.0.0.1:8080
+        target: localhost:80
+      - type: remote
+        listen: 127.0.0.1:9000
+        target: localhost:3000
+      - type: dynamic
+        listen: 127.0.0.1:1080
+    exit_on_forward_failure: true
+
+  - name: dev
+    host: dev.example.com
+    user: developer
+    port: 2222
+    profile: multiplex
+    tags: [开发]
+    request_tty: yes
+    remote_command: tmux new -A -s dev
+    send_env: [LANG, LC_*]
+    set_env: [APP_ENV=dev, 'APP_NAME=dev shell']
+
+  - name: lab
+    host: lab.example.com
+    tags: [测试]
+    # 在主机下直接填写密码，或选择 enc_password、password_command。
+    # password: '请替换为实际密码'
+    # enc_password: '填写 tssh --enc-secret 的输出'
+    # password_command: pass show ssh/%n
+    # passphrase_command: pass show ssh/%n/passphrase
+    # answers:
+    #   - answer: 'yes'
+    #   - question: 'code: '
+    #     otp: my-otp-helper
+    # proxy_command: nc -x 127.0.0.1:1080 %h %p
+    # expect_timeout: 30
+    # expect:
+    #   - pattern: '*$'
+    #     send: 'pwd\r'
+    # ctrl_expect 用于系统 ssh 建立主连接时的交互。
+    # ctrl_expect:
+    #   - pattern: '*code:'
+    #     otp: my-otp-helper

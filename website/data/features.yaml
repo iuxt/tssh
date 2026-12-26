@@ -16,5 +16,5 @@
 - number: '04'
   symbol: '>'
   title: 熟悉的 SSH，更多可能
-  description: 沿用 OpenSSH 配置语法，支持密码命令、自动交互与 TOTP；也能配合现有 scp 和 sftp 使用。
+  description: 使用 YAML 配置和主机模板，支持密码命令、自动交互与 TOTP；也能配合现有 scp 和 sftp 使用。
   detail: Go 构建 · MIT 开源协议

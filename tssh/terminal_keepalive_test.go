@@ -3,12 +3,10 @@ package tssh
 import (
 	"bytes"
 	"io"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/trzsz/ssh_config"
 )
 
 func TestTerminalKeepAliveConfig(t *testing.T) {
@@ -48,7 +46,7 @@ func TestTerminalKeepAliveConfig(t *testing.T) {
 func TestTerminalKeepAliveHostConfigAndOverride(t *testing.T) {
 	previous := userConfig
 	defer func() { userConfig = previous }()
-	config, err := ssh_config.Decode(strings.NewReader("Host test\n EnableTerminalKeepAlive yes\n TerminalKeepAliveInterval 45\n TerminalKeepAliveChars \\x20\\b\n"))
+	config, err := parseConfig([]byte("version: 1\nhosts: [{name: test, session: {terminal_keep_alive: true, terminal_keep_alive_interval: 45, terminal_keep_alive_chars: '\\x20\\b'}}]"))
 	require.NoError(t, err)
 	userConfig = &tsshConfig{config: config}
 	args := &sshArgs{Destination: "test"}

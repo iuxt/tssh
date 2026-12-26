@@ -41,7 +41,6 @@ import (
 
 	"github.com/google/shlex"
 	"github.com/mitchellh/go-homedir"
-	"github.com/trzsz/ssh_config"
 )
 
 var userHomeDir string
@@ -66,16 +65,13 @@ type sshHost struct {
 }
 
 type tsshConfig struct {
-	home             string
-	configPath       string
-	exConfigPath     string
+	home, configPath string
 	loadConfig       sync.Once
-	loadExConfig     sync.Once
+	config           *configIndex
+	original         []byte
+	loadErr          error
 	loadHosts        sync.Once
-	config           *ssh_config.Config
-	exConfig         *ssh_config.Config
 	allHosts         []*sshHost
-	wildcardPatterns []*ssh_config.Pattern
 }
 
 var userConfig *tsshConfig
@@ -95,14 +91,17 @@ func newUserConfig(configFile string) (*tsshConfig, error) {
 		warning("Failed to obtain the home directory. Using the current directory as the home directory.")
 	}
 	c := &tsshConfig{
-		home:         home,
-		configPath:   filepath.Join(home, ".tssh", "config"),
-		exConfigPath: filepath.Join(home, ".tssh", "password"),
+		home:       home,
+		configPath: filepath.Join(home, ".tssh", "config.yaml"),
 	}
 	if configFile != "" {
 		c.configPath = c.resolveHomeDir(configFile)
 	}
-	return c, err
+	if err != nil {
+		return c, err
+	}
+	c.doLoadConfig()
+	return c, c.loadErr
 }
 
 func (args *sshArgs) settings() *tsshConfig {
@@ -112,261 +111,110 @@ func (args *sshArgs) settings() *tsshConfig {
 	return userConfig
 }
 
-func loadConfig(path string) *ssh_config.Config {
-	file, err := os.Open(path)
-	if err != nil {
-		warning("open config [%s] failed: %v", path, err)
-		return nil
-	}
-	defer func() { _ = file.Close() }()
-	debug("open config [%s] success", path)
-
-	config, err := ssh_config.Decode(file)
-	if err != nil {
-		warning("decode config [%s] failed: %v", path, err)
-		return nil
-	}
-	debug("decode config [%s] success", path)
-	return config
-}
-
 func (c *tsshConfig) doLoadConfig() {
 	c.loadConfig.Do(func() {
-		if c.configPath == "" {
-			debug("no ssh configuration file path")
+		if c.config != nil {
 			return
 		}
-		c.config = loadConfig(c.configPath)
+		if c.configPath != "" {
+			data, err := os.ReadFile(c.configPath)
+			if err != nil && !os.IsNotExist(err) {
+				c.loadErr = err
+				return
+			}
+			c.original = data
+		}
+		index, err := parseConfig(c.original)
+		if err != nil {
+			c.loadErr = fmt.Errorf("%s: %w", c.configPath, err)
+			return
+		}
+		c.config = index
 	})
 }
 
-func (c *tsshConfig) doLoadExConfig() {
-	c.loadExConfig.Do(func() {
-		if c.exConfigPath == "" {
-			debug("no extended configuration file path")
-			return
-		}
-		if !isFileExist(c.exConfigPath) {
-			debug("extended config [%s] does not exist", c.exConfigPath)
-			return
-		}
-		c.exConfig = loadConfig(c.exConfigPath)
-	})
+func (c *tsshConfig) values(alias string) configValues {
+	c.doLoadConfig()
+	if c.config == nil {
+		return nil
+	}
+	if v, ok := c.config.byName[alias]; ok {
+		return v
+	}
+	return c.config.defaults
+}
+
+var configDefaults = map[string]string{
+	"port": "22", "addressfamily": "any", "canonicalizemaxdots": "1", "canonicalizefallbacklocal": "yes", "canonicalizehostname": "no",
+	"preferredauthentications": "gssapi-with-mic,hostbased,publickey,keyboard-interactive,password",
+	"passwordauthentication":   "yes", "pubkeyauthentication": "yes", "kbdinteractiveauthentication": "yes",
+	"identitiesonly": "no", "forwardagent": "no", "forwardx11": "no", "forwardx11timeout": "1200",
+	"requesttty": "auto", "stricthostkeychecking": "ask", "serveraliveinterval": "0", "serveralivecountmax": "3",
+	"clearallforwardings": "no", "exitonforwardfailure": "no", "gatewayports": "no", "streamlocalbindmask": "0177",
+	"streamlocalbindunlink": "no", "controlmaster": "no", "controlpersist": "no", "permitlocalcommand": "no",
+	"compression": "no", "escapechar": "~", "gssapiauthentication": "no", "batchmode": "no", "tcpkeepalive": "yes",
+	"userknownhostsfile":   "~/.ssh/known_hosts ~/.ssh/known_hosts2",
+	"globalknownhostsfile": "/etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2",
 }
 
 func (c *tsshConfig) getConfig(alias, key string) string {
-	c.doLoadConfig()
-
-	if c.config != nil {
-		value, err := c.config.Get(alias, key)
-		if err != nil {
-			warning("get user config [%s] for [%s] failed: %v", key, alias, err)
-		} else if value != "" {
-			return value
-		}
+	v := c.values(alias)
+	lower := strings.ToLower(key)
+	if _, ok := v[lower]; ok {
+		return v.first(lower)
 	}
-
-	// These options have runtime defaults. Never mutate the parser's
-	// process-wide defaults during concurrent logins.
-	switch strings.ToLower(key) {
-	case "loglevel", "ciphers", "xauthlocation", "forwardx11trusted":
-		return ""
-	}
-	return ssh_config.Default(key)
-}
-
-func (c *tsshConfig) getConfigSplits(alias, key string) []string {
-	c.doLoadConfig()
-
-	if c.config != nil {
-		values, err := c.config.GetSplits(alias, key)
-		if err != nil {
-			warning("get user config splits [%s] for [%s] failed: %v", key, alias, err)
-		} else if len(values) > 0 {
-			return values
-		}
-	}
-
-	if value := ssh_config.Default(key); value != "" {
-		values, err := shlex.Split(value)
-		if err != nil {
-			warning("split default [%s] value [%s] failed: %v", key, value, err)
-		} else if len(values) > 0 {
-			return values
-		}
-	}
-
-	return nil
+	return configDefaults[lower]
 }
 
 func (c *tsshConfig) getAllConfig(alias, key string) []string {
-	c.doLoadConfig()
-
-	var values []string
-	if c.config != nil {
-		vals, err := c.config.GetAll(alias, key)
-		if err != nil {
-			warning("get all user config [%s] for [%s] failed: %v", key, alias, err)
-		} else if len(vals) > 0 {
-			values = append(values, vals...)
-		}
+	lower := strings.ToLower(key)
+	if v, ok := c.values(alias)[lower]; ok {
+		return slices.Clone(v.values)
 	}
-	if len(values) > 0 {
+	if value := configDefaults[lower]; value != "" {
+		return []string{value}
+	}
+	return nil
+}
+
+func (c *tsshConfig) getConfigSplits(alias, key string) []string {
+	if v, ok := c.values(alias)[strings.ToLower(key)]; ok {
+		values := slices.Clone(v.values)
+		if runtime.GOOS == "windows" && (strings.EqualFold(key, "UserKnownHostsFile") || strings.EqualFold(key, "GlobalKnownHostsFile")) {
+			for i, value := range values {
+				values[i] = filepath.ToSlash(value)
+			}
+		}
 		return values
 	}
-
-	if value := ssh_config.Default(key); value != "" {
-		values = append(values, value)
-	}
-	return values
+	return strings.Fields(configDefaults[strings.ToLower(key)])
 }
 
-func (c *tsshConfig) getAllConfigSplits(alias, key string) []string {
-	c.doLoadConfig()
+func getConfig(alias, key string) string { return userConfig.getConfig(alias, key) }
 
-	var values []string
-	if c.config != nil {
-		vals, err := c.config.GetAllSplits(alias, key)
-		if err != nil {
-			warning("get all user config splits [%s] for [%s] failed: %v", key, alias, err)
-		} else if len(vals) > 0 {
-			values = append(values, vals...)
-		}
-	}
-	if len(values) > 0 {
-		return values
-	}
-
-	if value := ssh_config.Default(key); value != "" {
-		vals, err := shlex.Split(value)
-		if err != nil {
-			warning("split default [%s] value [%s] failed: %v", key, value, err)
-		} else if len(vals) > 0 {
-			values = append(values, vals...)
-		}
-	}
-	return values
-}
-
-func (c *tsshConfig) getExConfig(alias, key string) string {
-	c.doLoadExConfig()
-
-	if c.exConfig != nil {
-		value, err := c.exConfig.Get(alias, key)
-		if err != nil {
-			warning("get extended config [%s] for [%s] failed: %v", key, alias, err)
-		} else if value != "" {
-			debug("get extended config [%s] for [%s] success", key, alias)
-			return value
-		}
-	}
-
-	if value := c.getConfig(alias, key); value != "" {
-		debug("get extended config [%s] for [%s] success", key, alias)
-		return value
-	}
-
-	debug("no extended config [%s] for [%s]", key, alias)
-	return ""
-}
-
-func (c *tsshConfig) getAllExConfig(alias, key string) []string {
-	c.doLoadExConfig()
-
-	var values []string
-	if c.exConfig != nil {
-		vals, err := c.exConfig.GetAll(alias, key)
-		if err != nil {
-			warning("get all extended config [%s] for [%s] failed: %v", key, alias, err)
-		} else if len(vals) > 0 {
-			values = append(values, vals...)
-		}
-	}
-	if vals := c.getAllConfig(alias, key); len(vals) > 0 {
-		values = append(values, vals...)
-	}
-
-	return values
-}
-
-func getConfig(alias, key string) string      { return userConfig.getConfig(alias, key) }
 func getAllConfig(alias, key string) []string { return userConfig.getAllConfig(alias, key) }
-func getExConfig(alias, key string) string    { return userConfig.getExConfig(alias, key) }
 
 func getAllHosts() []*sshHost {
-	userConfig.loadHosts.Do(func() {
-		userConfig.doLoadConfig()
-		if userConfig.config != nil {
-			userConfig.collectHosts(userConfig.config.Hosts, nil, make(map[string]bool))
+	c := userConfig
+	c.loadHosts.Do(func() {
+		c.doLoadConfig()
+		if c.config == nil {
+			return
 		}
-		userConfig.applyHostOrder()
-		addAfterLoginFunc(func() { userConfig.allHosts = nil; userConfig.wildcardPatterns = nil })
-	})
-
-	return userConfig.allHosts
-}
-
-// Only explicit, active Host patterns define selectable aliases. Match
-// blocks still contribute options and can contain scoped Includes.
-func (c *tsshConfig) collectHosts(hosts []*ssh_config.Host, parents []*ssh_config.Host, seen map[string]bool) {
-	for _, host := range hosts {
-		scopes := append(parents, host)
-		for _, pattern := range host.Patterns {
-			if host.IsMatch() || pattern.Not() {
-				continue
-			}
-			alias := pattern.String()
-			if strings.ContainsAny(alias, "*?") {
-				if alias != "*" {
-					c.wildcardPatterns = append(c.wildcardPatterns, pattern)
-				}
-				continue
-			}
-			if seen[alias] || slices.ContainsFunc(scopes, func(scope *ssh_config.Host) bool { return !scope.Matches(alias) }) {
-				continue
-			}
-			seen[alias] = true
-			if strings.EqualFold(c.getConfig(alias, "HideHost"), "yes") {
+		for _, h := range c.config.hosts {
+			v := c.config.byName[h.Name]
+			if v.first("HideHost") == "yes" {
 				continue
 			}
 			c.allHosts = append(c.allHosts, &sshHost{
-				Alias:         alias,
-				Host:          c.getConfig(alias, "HostName"),
-				Port:          c.getConfig(alias, "Port"),
-				User:          c.getConfig(alias, "User"),
-				IdentityFile:  c.getConfig(alias, "IdentityFile"),
-				ProxyCommand:  c.getConfig(alias, "ProxyCommand"),
-				ProxyJump:     c.getConfig(alias, "ProxyJump"),
-				RemoteCommand: c.getConfig(alias, "RemoteCommand"),
-				GroupLabels:   c.getGroupLabels(alias),
+				Alias: h.Name, Host: v.first("HostName"), Port: c.getConfig(h.Name, "Port"),
+				User: v.first("User"), IdentityFile: v.first("IdentityFile"),
+				ProxyCommand: v.first("ProxyCommand"), ProxyJump: v.first("ProxyJump"),
+				RemoteCommand: v.first("RemoteCommand"), GroupLabels: strings.Join(v["grouplabels"].values, " "),
 			})
 		}
-		for _, node := range host.Nodes {
-			if inc, ok := node.(*ssh_config.Include); ok {
-				for _, path := range inc.GetPaths() {
-					if cfg := inc.GetFiles()[path]; cfg != nil {
-						c.collectHosts(cfg.Hosts, scopes, seen)
-					}
-				}
-			}
-		}
-	}
-}
-
-func (c *tsshConfig) getGroupLabels(alias string) string {
-	var groupLabels []string
-	addGroupLabel := func(groupLabel string) {
-		if slices.Contains(groupLabels, groupLabel) {
-			return
-		}
-		groupLabels = append(groupLabels, groupLabel)
-	}
-	for _, groupLabel := range c.getAllExConfig(alias, "GroupLabels") {
-		for label := range strings.FieldsSeq(groupLabel) {
-			addGroupLabel(label)
-		}
-	}
-	return strings.Join(groupLabels, " ")
+	})
+	return c.allHosts
 }
 
 func getOptionConfig(args *sshArgs, option string) string {
@@ -410,22 +258,11 @@ func getAllOptionConfigSplits(args *sshArgs, option string) []string {
 			all = append(all, values...)
 		}
 	}
-	values := args.settings().getAllConfigSplits(args.Destination, option)
+	values := args.settings().getConfigSplits(args.Destination, option)
 	if len(values) > 0 {
 		all = append(all, values...)
 	}
 	return all
-}
-
-func getExOptionConfig(args *sshArgs, option string) string {
-	if value := args.Option.get(option); value != "" {
-		return value
-	}
-	return args.settings().getExConfig(args.Destination, option)
-}
-
-func getAllExOptionConfig(args *sshArgs, option string) []string {
-	return append(args.Option.getAll(option), args.settings().getAllExConfig(args.Destination, option)...)
 }
 
 var secretEncodeKey = []byte("THE_UNSAFE_KEY_FOR_ENCODING_ONLY")
@@ -499,17 +336,17 @@ func execSecretCommand(param *sshParam, command string) string {
 
 func getSecretConfig(param *sshParam, key string) string {
 	alias := param.args.Destination
-	if value := param.args.settings().getExConfig(alias, "enc"+key); value != "" {
+	if value := param.args.settings().getConfig(alias, "enc"+key); value != "" {
 		secret, err := decodeSecret(value)
 		if err == nil && secret != "" {
 			return secret
 		}
 		warning("decode encrypted configuration [enc%s] for [%s] failed", key, alias)
 	}
-	if command := param.args.settings().getExConfig(alias, key+"Command"); command != "" {
+	if command := param.args.settings().getConfig(alias, key+"Command"); command != "" {
 		if secret := execSecretCommand(param, command); secret != "" {
 			return secret
 		}
 	}
-	return param.args.settings().getExConfig(alias, key)
+	return param.args.settings().getConfig(alias, key)
 }

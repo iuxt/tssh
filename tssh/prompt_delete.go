@@ -1,85 +1,19 @@
 package tssh
 
 import (
-	"bytes"
-	"fmt"
-	"os"
 	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/trzsz/ssh_config"
+	"gopkg.in/yaml.v3"
 )
 
-type hostConfigDeletion struct {
-	document *hostConfigDocument
-	content  []byte
-}
-
 type hostDeleteDialog struct {
-	alias     string
-	documents []*hostConfigDocument
-	changes   []hostConfigDeletion
-	confirm   bool
-	err       string
-}
-
-// Remove every explicit declaration, including duplicates, so reloading cannot
-// bring the deleted alias back. Shared patterns and unrelated source lines stay.
-func (d *hostConfigDocument) withoutHost(alias string) ([]byte, bool, error) {
-	var lines []string
-	start, changed := 0, false
-	for _, block := range d.blocks {
-		if !slices.Contains(block.aliases, alias) {
-			continue
-		}
-		changed = true
-		lines = append(lines, d.lines[start:block.start]...)
-		remaining := slices.DeleteFunc(slices.Clone(block.aliases), func(value string) bool { return value == alias })
-		if len(remaining) > 0 {
-			header := "Host " + strings.Join(remaining, " ")
-			if _, comment, ok := strings.Cut(d.lines[block.start], "#"); ok {
-				header += " #" + comment
-			}
-			lines = append(lines, header)
-			lines = append(lines, d.lines[block.start+1:block.end]...)
-		} else {
-			// Includes may declare other hosts. Retain their now-inactive scope
-			// instead of dropping them or promoting them to global directives.
-			var includes []string
-			for _, inc := range d.includes {
-				line := inc.directive.Pos().Line - 1
-				if line > block.start && line < block.end {
-					includes = append(includes, d.lines[line])
-				}
-			}
-			if len(includes) > 0 {
-				lines = append(lines, "Host * !* # tssh: 保留 Include 的非活动作用域")
-				lines = append(lines, includes...)
-			}
-			// Comments immediately preceding the next Host belong to that
-			// section, and must survive deleting the previous host.
-			trailing := block.end
-			for trailing > block.start+1 {
-				line := strings.TrimSpace(d.lines[trailing-1])
-				if line != "" && !strings.HasPrefix(line, "#") {
-					break
-				}
-				trailing--
-			}
-			lines = append(lines, d.lines[trailing:block.end]...)
-		}
-		start = block.end
-	}
-	if !changed {
-		return d.original, false, nil
-	}
-	lines = append(lines, d.lines[start:]...)
-	content := []byte(strings.Join(lines, d.newline))
-	if _, err := ssh_config.Decode(bytes.NewReader(content)); err != nil {
-		return nil, false, fmt.Errorf("删除后的配置格式不正确：%w", err)
-	}
-	return content, true, nil
+	alias    string
+	document *hostConfigDocument
+	index    int
+	confirm  bool
+	err      string
 }
 
 func (p *sshPrompt) openDeleteDialog() {
@@ -92,27 +26,18 @@ func (p *sshPrompt) openDeleteDialog() {
 		p.notice = "没有可写的主配置路径"
 		return
 	}
-	documents, err := hostConfigDocuments(p.config.configPath)
+	doc, err := p.config.document()
 	if err != nil {
 		p.notice = "打开配置失败：" + err.Error()
 		return
 	}
-	dialog := &hostDeleteDialog{alias: p.currentHost().Alias, documents: documents}
-	for _, document := range documents {
-		content, changed, err := document.withoutHost(dialog.alias)
-		if err != nil {
-			p.notice = err.Error()
-			return
-		}
-		if changed {
-			dialog.changes = append(dialog.changes, hostConfigDeletion{document, content})
-		}
-	}
-	if len(dialog.changes) == 0 {
-		p.notice = "没有找到该别名的 Host 配置块"
+	alias := p.currentHost().Alias
+	index := doc.index(alias)
+	if index < 0 {
+		p.notice = "主机不存在"
 		return
 	}
-	p.deleteDialog = dialog
+	p.deleteDialog = &hostDeleteDialog{alias: alias, document: doc, index: index}
 }
 
 func (p *sshPrompt) updateDeleteDialog(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -142,44 +67,21 @@ func (p *sshPrompt) updateDeleteDialog(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return p, nil
 }
 
-func (dialog *hostDeleteDialog) write() error {
-	// Check the whole Include graph before touching any file: a changed parent
-	// could have moved the host even when the source file itself is unchanged.
-	for _, document := range dialog.documents {
-		current, err := os.ReadFile(document.path)
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(current, document.original) {
-			return fmt.Errorf("配置文件已被其他程序修改，请取消并重新打开删除提示")
-		}
-	}
-	for i, change := range dialog.changes {
-		if err := change.document.write(change.content); err != nil {
-			// Each source is replaced atomically. Restore earlier sources if a
-			// later write fails, checking for external edits during rollback too.
-			for j := i - 1; j >= 0; j-- {
-				previous := dialog.changes[j]
-				rollback := *previous.document
-				rollback.original = previous.content
-				if rollbackErr := rollback.write(previous.document.original); rollbackErr != nil {
-					return fmt.Errorf("%w；回退 %s 失败：%v，请检查配置文件", err, rollback.path, rollbackErr)
-				}
-			}
-			return err
-		}
-	}
-	return nil
-}
-
 func (p *sshPrompt) deleteHost() {
 	dialog := p.deleteDialog
-	if err := dialog.write(); err != nil {
+	content, err := dialog.document.change(func(hosts *yaml.Node) error {
+		hosts.Content = slices.Delete(hosts.Content, dialog.index, dialog.index+1)
+		return nil
+	})
+	var refreshed *tsshConfig
+	if err == nil {
+		refreshed, err = dialog.document.save(content, p.config.home)
+	}
+	if err != nil {
 		dialog.err, dialog.confirm = "删除失败："+err.Error(), false
 		return
 	}
 	cursor := p.cursor
-	refreshed := &tsshConfig{home: p.config.home, configPath: p.config.configPath, exConfigPath: p.config.exConfigPath}
 	userConfig, p.config = refreshed, refreshed
 	p.hosts = getAllHosts()
 	p.detailCache = nil
@@ -203,10 +105,8 @@ func (p *sshPrompt) deleteDialogView(background string) string {
 	}
 	buttons := cancel + "    " + confirm
 	rows := []string{promptColor("1;31", "删除主机？"), "主机：" + dialog.alias}
-	for _, change := range dialog.changes {
-		rows = append(rows, "文件："+truncatePromptMiddle(change.document.path, max(1, innerWidth-6)))
-	}
-	rows = append(rows, "将移除此别名的所有显式配置；共用块中的其他别名保留。", "此操作不可撤销。")
+	rows = append(rows, "文件："+truncatePromptMiddle(dialog.document.path, max(1, innerWidth-6)))
+	rows = append(rows, "将删除此主机及其保存的密码，保留模板。此操作不可撤销。")
 	if dialog.err != "" {
 		rows = append(rows, promptColor("1;31", dialog.err))
 	}

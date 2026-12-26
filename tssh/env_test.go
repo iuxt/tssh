@@ -57,7 +57,7 @@ func TestSetEnvCollectsRepeatedOptionsAndConfig(t *testing.T) {
 	previous := userConfig
 	defer func() { userConfig = previous }()
 	configPath := filepath.Join(t.TempDir(), "config")
-	require.NoError(t, os.WriteFile(configPath, []byte("Host host\n  SetEnv FROM_CONFIG=one\n  SetEnv SECOND_CONFIG=two\n"), 0600))
+	require.NoError(t, os.WriteFile(configPath, []byte("version: 1\nhosts:\n  - {name: host, set_env: [\"FROM_CONFIG=one\", \"SECOND_CONFIG=two\"]}\n"), 0600))
 	userConfig = &tsshConfig{configPath: configPath}
 	args := &sshArgs{Destination: "host", Option: sshOption{options: map[string][]string{
 		"setenv": {"FROM_OPTION=three", "SECOND_OPTION=four"},

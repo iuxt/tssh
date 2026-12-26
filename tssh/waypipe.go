@@ -38,7 +38,7 @@ import (
 )
 
 func enableWaypipe(sshConn *sshConnection) error {
-	if !sshConn.tty || strings.ToLower(getExOptionConfig(sshConn.param.args, "EnableWaypipe")) != "yes" {
+	if !sshConn.tty || strings.ToLower(getOptionConfig(sshConn.param.args, "EnableWaypipe")) != "yes" {
 		return nil
 	}
 	if os.Getenv("WAYLAND_DISPLAY") == "" {
@@ -80,13 +80,13 @@ func generateRandomToken(length int) (string, error) {
 
 func runWaypipeClient(args *sshArgs, token string) (string, error) {
 	var buf strings.Builder
-	clientPath := getExOptionConfig(args, "WaypipeClientPath")
+	clientPath := getOptionConfig(args, "WaypipeClientPath")
 	if clientPath == "" {
 		clientPath = "waypipe"
 	}
 	buf.WriteString(clientPath)
 
-	clientOption := getExOptionConfig(args, "WaypipeClientOption")
+	clientOption := getOptionConfig(args, "WaypipeClientOption")
 	if clientOption != "" {
 		buf.WriteByte(' ')
 		buf.WriteString(clientOption)
@@ -140,13 +140,13 @@ func runWaypipeClient(args *sshArgs, token string) (string, error) {
 
 func getWaypipeServerCmd(args *sshArgs, cmd, token string) (string, string) {
 	var buf strings.Builder
-	serverPath := getExOptionConfig(args, "WaypipeServerPath")
+	serverPath := getOptionConfig(args, "WaypipeServerPath")
 	if serverPath == "" {
 		serverPath = "waypipe"
 	}
 	buf.WriteString(serverPath)
 
-	serverOption := getExOptionConfig(args, "WaypipeServerOption")
+	serverOption := getOptionConfig(args, "WaypipeServerOption")
 	if serverOption != "" {
 		buf.WriteByte(' ')
 		buf.WriteString(serverOption)

@@ -218,7 +218,7 @@ func getSshParam(args *sshArgs, proxy bool) (*sshParam, error) {
 	}
 
 	// dns srv
-	if dnsSrvName := getExOptionConfig(args, "DnsSrvName"); dnsSrvName != "" {
+	if dnsSrvName := getOptionConfig(args, "DnsSrvName"); dnsSrvName != "" {
 		host, port, err := lookupDnsSrv(dnsSrvName)
 		if err != nil {
 			args.warning("lookup dns srv [%s] failed: %v", dnsSrvName, err)

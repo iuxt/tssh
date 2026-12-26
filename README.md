@@ -1,11 +1,11 @@
-## tssh: 高度兼容 OpenSSH 并提供丰富扩展功能的 SSH 客户端
+## tssh: 支持主机管理与文件传输的 SSH 客户端
 
 [![MIT License](https://img.shields.io/badge/license-MIT-green.svg?style=flat)](https://choosealicense.com/licenses/mit/)
 [![GitHub Release](https://img.shields.io/github/v/release/trzsz/trzsz-ssh)](https://github.com/trzsz/trzsz-ssh/releases)
 [![WebSite](https://img.shields.io/badge/WebSite-https%3A%2F%2Fiuxt.github.io%2Ftssh-blue?style=flat)](https://iuxt.github.io/tssh/)
 [![中文文档](https://img.shields.io/badge/%E4%B8%AD%E6%96%87%E6%96%87%E6%A1%A3-https%3A%2F%2Ftrzsz.github.io%2Fcn%2Ftssh-blue?style=flat)](https://trzsz.github.io/cn/tssh)
 
-tssh 设计为 ssh 客户端的直接替代品，提供与 openssh 完全兼容的基础功能，同时实现其他有用的扩展功能。
+tssh 使用独立的 YAML 配置，支持常用 SSH 命令行选项、交互式主机管理和终端文件传输。
 
 ### 为什么做
 
@@ -35,35 +35,69 @@ python3 scripts/build.py tssh
 - `./scripts/build.py` 构建 `tssh`、`trz`、`tsz` 和 `trzsz` 到 `dist/bin/`；`./scripts/build.py website` 构建官网到 `website/public/`。使用 `all` 构建两者，使用 `--output` 指定输出目录。
 - 根目录 `VERSION` 的变更推送到 `main` 后，GitHub Actions 会自动构建、创建 `v<版本>` 标签并发布到 GitHub Releases。也可以用 `./scripts/deploy.py` 手动推送发布标签，使用 `--dry-run` 预览。官网随 `main` 的相关变更由 GitHub Pages 部署。
 
+### YAML 配置
+
+运行 `tssh`，按 `n` 新增主机并按 `Ctrl+S` 保存。首次保存会创建 `~/.tssh/config.yaml`，Windows 路径为 `%USERPROFILE%\.tssh\config.yaml`。也可以手动创建以下文件，然后执行 `tssh web01`。
+
+```yaml
+version: 1
+defaults:
+  port: 22
+  connect_timeout: 10
+profiles:
+  prod:
+    user: deploy
+    identity_files: [~/.ssh/id_ed25519]
+hosts:
+  - name: web01
+    host: 192.0.2.11
+    profile: prod
+    tags: [生产, Web]
+    session:
+      log: true
+```
+
+- `tssh -F /path/to/config.yaml` 指定另一份 YAML。只读取新格式，不读取 `~/.ssh/config`、旧的 `~/.tssh/config`、`password` 和 `config.order.json`，也不会转换这些文件。
+- `version: 1` 表示配置格式版本。字段名区分大小写。请使用空格缩进，省略无需填写的字段。未知字段、重复别名、无效模板和多文档 YAML 都会报错。共享配置请用 `profiles`，不支持 YAML 锚点和合并键。
+- `hosts` 中的 `name` 是唯一别名，省略 `host` 时用别名作为连接地址。`tags` 用于搜索，`hidden: true` 隐藏列表项，仍可通过别名连接。`defaults` 也作用于直接输入的地址。
+- 主机字段优先于 `profile` 引用的模板，模板优先于 `defaults`，最后使用内置默认值。`session` 和 `transfer` 逐字段覆盖，列表整体替换，可用 `[]` 清空。命令行仍可使用 `-p`、`-l`、`-J`、`-i` 和 `-o Key=Value`。单值参数优先，多值参数如额外私钥和转发规则会追加。
+- `proxy_jump` 可以填写逗号分隔的多跳别名。同一层不能同时指定 `proxy_jump` 和 `proxy_command`。`forwards` 支持 `local`、`remote`、`dynamic`。路径含空格时直接作为一个 YAML 字符串填写。
+- [完整配置示例](config.example.yaml) 包含主机、密码和交互答案的写法。示例地址需要替换成实际地址。
+
+### ControlMaster 连接复用
+
+在 macOS 或 Linux 上安装系统 `ssh`，并为需要复用的主机设置以下选项。将它们放在 `hosts` 的对应主机下，或者使用模板共享。
+
+```yaml
+control_master: auto
+control_path: ~/.tssh/cm-%C
+control_persist: 10m
+compression: true
+```
+
+tssh 会把生效的连接选项写入临时 OpenSSH 配置，供系统 `ssh` 和跳板子进程读取。登录完成后清理临时文件。密码、口令命令和自动交互内容不会写入该文件。系统 `ssh` 独立处理主连接认证，需要自动应答时可配置 `ctrl_expect`。Windows 不支持连接复用。压缩仅适用于 OpenSSH 主连接。
+
 ### 登录界面
-
-- 配置默认保存在 `~/.tssh/config` ( Windows 是 `C:\Users\xxx\.tssh\config`, `xxx` 换成用户名 )。可以直接在登录界面按 `n` 新增主机，首次保存会创建配置文件。
-
-- 主配置默认统一读取 `~/.tssh/config`，不读取 `$XDG_CONFIG_HOME/tssh/tssh.conf`、`~/.config/tssh/tssh.conf` 或旧的 `~/.tssh.conf`。可使用 `tssh -F /path/to/config` 显式指定其他主配置文件。
-
-- 关于如何配置 `~/.tssh/config`，请参考 [openssh](https://manpages.debian.org/bookworm/openssh-client/ssh_config.5.en.html)，或参考 tssh wiki [SSH基本配置](https://github.com/trzsz/trzsz-ssh/wiki/SSH%E5%9F%BA%E6%9C%AC%E9%85%8D%E7%BD%AE)。
 
 - 直接无参数运行 `tssh` 命令就会打开登录界面，或者有除目标机器外的其他参数也会打开登录界面。
 
-- 如果目标机器参数是 `~/.tssh/config` 中别名的一部分，不能完全匹配某个别名，也会打开登录界面。
+- 如果目标机器参数是 `~/.tssh/config.yaml` 中别名的一部分，不能完全匹配某个别名，也会打开登录界面。
 
 - 从主机列表发起前台连接时，界面中央会显示等待动画、主机别名和连接目标。弹窗中按 `Esc` 可取消连接并保留当前筛选和选中位置。需要确认主机指纹、输入密码等交互时，会切换到终端提示。登录失败时，按 `Esc` 或 `Enter` 关闭错误弹窗。
 
 - 交互式 SSH 会话断开后会进入登录界面。从主机列表发起的连接会保留搜索筛选，光标停在刚才连接的主机上。按 `q` 退出登录界面。
 
-- 如果配置了 `HideHost yes`，或者别名中含有 `*` 或 `?` 通配符时，则不会显示在登录界面中。
-
 - 登录界面默认使用简体中文，支持中文别名和分组标签搜索。宽屏并排显示主机列表与连接详情，列表显示主机名称和地址。窄屏自动切换为紧凑列表，按 `v` 可查看选中主机的详情。
 
-- 主机列表按配置顺序平铺，每台主机只显示一次；`GroupLabels` 标签用于搜索筛选。滚轮可浏览指针所在的列表、详情或帮助，也可在编辑表单中切换字段，在转发规则页中切换规则。鼠标点击不触发操作。
+- 主机列表按配置顺序平铺，每台主机只显示一次；`tags` 标签用于搜索筛选。滚轮可浏览指针所在的列表、详情或帮助，也可在编辑表单中切换字段，在转发规则页中切换规则。鼠标点击不触发操作。
 
 - 键盘操作适用于受支持系统上的 ANSI 终端；鼠标操作取决于终端的鼠标事件上报。旧 Windows 输入回退模式禁用鼠标捕获，保留键盘操作。构建验证范围、终端条件与实机验证步骤见 [TUI 兼容性评估](docs/tui-compatibility.md)。
 
 - 在非搜索模式下，按 `n` 新增主机，按 `e` 编辑选中主机。表单支持别名、地址、用户、端口、分组标签、私钥、密码与密码命令、认证选项、跳板机与代理命令、代理与端口转发、超时与保活、主机密钥检查、压缩（仅 OpenSSH 主连接支持）、终端与远程命令，以及 trzsz、Zmodem、拖拽上传开关与上传命令（trz / rz）、剪贴板、终端日志和默认传输目录。
 
-- 新建和编辑主机时，宽屏左侧显示分组，右侧显示当前组的配置项和当前值。窄屏在表头显示当前分组。按 `PgUp` / `PgDn` 切换分组。移动光标时，底部会显示当前字段的 SSH 指令和填写提示。改动过的字段用 `*` 标记，密码和密码命令不显示原值。
+- 新建和编辑主机时，宽屏左侧显示分组，右侧显示当前组的配置项和当前值。窄屏在表头显示当前分组。按 `PgUp` / `PgDn` 切换分组。移动光标时，底部会显示当前字段的选项名和填写提示。改动过的字段用 `*` 标记，密码和密码命令不显示原值。
 
-- 表单中用 `Tab` / `Shift+Tab` 或 `↑↓` 切换字段，`Enter` 移到下一项或打开转发规则，`←→` / `Home` / `End` 移动输入光标，`Ctrl+U` 清空当前项，`Ctrl+S` 保存，`Esc` 放弃更改。私钥可用 `Ctrl+N` 添加一行或直接粘贴多行。路径与命令按 SSH 配置语法填写，含空格的路径使用双引号。保存成功后清空筛选并选中已保存主机。
+- 表单中用 `Tab` / `Shift+Tab` 或 `↑↓` 切换字段，`Enter` 移到下一项或打开转发规则，`←→` / `Home` / `End` 移动输入光标，`Ctrl+U` 清空当前项，`Ctrl+S` 保存，`Esc` 放弃更改。私钥可用 `Ctrl+N` 添加一行或直接粘贴多行。含空格的路径直接填写，无需额外加引号。保存成功后清空筛选并选中已保存主机。
 
 - 在新建或编辑表单中按 `F5` 跳到「端口转发」，选中本地转发、远程转发或 SOCKS 代理后按 `Enter`。先填入口的监听端口，按 `Tab` 或 `Enter` 填目标端口，再按需填写地址。监听地址留空沿用连接设置，目标地址留空使用 `localhost`。下方的「转发路径」随输入更新。比如远程转发填 `2222` 和 `8888`，访问 SSH 服务器的 `2222` 端口就会转到本机的 `localhost:8888`。本地转发方向相反，目标地址由 SSH 服务器访问。
 
@@ -73,17 +107,17 @@ python3 scripts/build.py tssh
 
 - 连接时发现主机密钥变化，会显示警告和新指纹；输入 `yes` 或完整指纹后更新用户 `known_hosts` 中该主机的旧记录并继续连接，输入 `no` 则拒绝。`StrictHostKeyChecking yes` / `accept-new` 仍拒绝变更；全局主机密钥记录需手动维护。
 
-- 编辑表单只填写当前 `Host` 块的配置，留空会继承其他匹配块或程序默认值。`Include` 中的主机直接保存到来源文件；共用 `Host a b` 的主机在修改时拆出选中别名，保留其他别名的配置。未编辑的指令、注释和 `Match` 块保持原样；文件在编辑期间被其他程序修改时，会提示重新打开表单。
+- 编辑表单显示当前主机直接填写的字段，清空后会恢复继承。可填写模板名来复用配置。保存时会重新排版 YAML，保留未编辑字段和注释。文件在打开后被其他程序修改时，会停止写入，请重新启动 tssh 加载最新内容。
 
-- 非搜索模式下，按 `Delete` 或 `F6` 删除选中主机。确认弹窗显示别名和来源文件，默认选中“取消”；用 `Tab` / `←→` 切到“删除”后按 `Enter`，或按 `y` 确认，`Esc` / `n` 取消。删除会移除主配置及 `Include` 文件中该别名的所有显式定义，共用块保留其他别名和通配符配置。完成后刷新列表、保留筛选条件；弹窗期间文件被外部修改时会停止删除。此操作不可撤销。
+- 非搜索模式下，按 `Delete` 或 `F6` 删除选中主机。弹窗默认选中“取消”，按 `Tab` 或 `←/→` 切到“删除”后按 `Enter`，也可按 `y` 确认，`Esc/n` 取消。删除会移除当前主机及其保存的密码和交互答案，保留模板。
 
-- 已存密码不会回显，未修改时原样保留；输入新密码会写入 `encPassword`，`Ctrl+U` 清除当前 `Host` 块的 `Password` / `encPassword`。继承的密码、密码命令和 `~/.tssh/password` 中的配置仍然生效，扩展文件优先。`encPassword` 的保护范围见下文“记住密码”。
+- 已存密码不会回显，输入新密码会在当前主机下写入 `enc_password`。`Ctrl+U` 清除当前主机的 `password` 和 `enc_password`，密码命令或继承的密码仍可生效。
 
 - 浏览主机时，按 `v` 切换左右面板，按 `a` 切换已配置项和全部配置。搜索时字母键用于输入，可用 `F2` 切换面板、`F3` 切换配置范围。
 
-- 首页列表浏览时，按 `PageUp` / `PageDown` 将选中主机上移 / 下移一位，光标跟随主机，顺序自动保存到主配置路径加 `.order.json` 的文件（默认 `~/.tssh/config.order.json`），下次打开继续使用。筛选后只交换相邻匹配主机，其他主机位置保持不变。显示顺序独立保存，不改变 SSH 配置的匹配优先级。列表仍可用 `←/→` 翻页；搜索输入、详情和帮助中，`PageUp/PageDown` 仍用于翻页。
+- 在首页用 `PageUp` / `PageDown` 调整主机顺序，直接保存到 YAML 的 `hosts` 列表。筛选后只交换相邻匹配主机，其他主机位置保持不变。搜索输入、详情和帮助中仍用于翻页。
 
-- 连接详情默认只列出当前主机已配置的项目（含 `Host *`、`Match`、`Include` 和扩展配置）。按 `a` 查看全部配置，包括程序默认值和未设置的字段；再按 `a` 返回已配置项。配置项标注“配置”“扩展配置”或“默认”；密码等敏感字段以掩码显示。配置中的命令和连接时才展开的 token 按原配置展示。
+- 连接详情默认只显示已配置项，标注来源为“配置”“模板”或“全局”。按 `a` 查看全部选项，包括内置默认值和未设置字段。敏感字段以掩码显示，浏览时不执行配置中的命令。
 
 - 宽屏左侧用绿色高亮选中主机，右侧直接显示连接目标和配置详情。按 `v` 将焦点移到详情，左侧用 `✓` 保留当前主机位置。短配置按两列对齐，长路径和多值配置完整换行。用 `↑/↓` 滚动详情、`←/→` 或 `PageUp/PageDown` 翻页、`Home/End` 跳到首尾。按 `v` 或 `Esc` 返回列表。窄屏下按 `v` 切换列表与详情页。
 
@@ -116,21 +150,13 @@ python3 scripts/build.py tssh
 
 ### 保存终端日志
 
-- 默认关闭。在首页选中主机按 `e`，找到“扩展功能 → 保存终端日志”，按空格切换 `yes` / `no`，按 `Ctrl+S` 保存。也可直接填写 `yes` / `no`；清空字段后继承其他匹配配置。
+- 默认关闭。在首页选中主机按 `e`，找到“扩展功能 → 保存终端日志”，按空格切换 `yes` / `no`，按 `Ctrl+S` 保存。也可直接填写 `yes` / `no`；清空字段后恢复模板或全局设置。
 
 - 开启后自动创建 `~/.tssh/log/`，保存到 `主机别名-YYYY-MM-DD.log`，例如 `~/.tssh/log/开发环境-2026-10-21.log`。日期取连接开始时的本地日期，同一主机当天重复连接会追加写入；别名中的路径分隔符等不适合文件名的字符替换为 `_`。目录和新建日志文件权限分别为 `0700` 和 `0600`。
 
 - 日志记录远程标准输出和标准错误，去掉 ANSI 颜色、终端标题等控制序列，统一使用换行符；不单独记录键盘输入，远程回显的命令会随输出保存。trzsz / Zmodem 开启时，记录传输过滤后的输出。日志是按输出顺序保存的文本，不还原 vim、top 等全屏程序的最终画面。日志创建或写入失败时提示并停止记录，SSH 会话继续运行。
 
-- 可在 `~/.tssh/config` 或 `~/.tssh/password` 中配置，扩展文件优先。按主机启用示例：
-
-  ```
-  Host dev
-    HostName dev.example.com
-    EnableSessionLog yes
-  ```
-
-- 在 `Host *` 中设置可对所有主机启用。单次连接也可使用 `tssh -o EnableSessionLog=yes dev`，临时关闭使用 `tssh -o EnableSessionLog=no dev`。
+- 在主机或模板中配置 `session: {log: true}`。单次连接也可使用 `tssh -o EnableSessionLog=yes dev`，临时关闭使用 `-o EnableSessionLog=no`。
 
 ### 支持 trzsz 上传和下载
 
@@ -138,16 +164,7 @@ python3 scripts/build.py tssh
 
 - 使用 `tssh` 登录服务器后，执行 `trz`，在弹出的文件选择框中选择本地文件，上传到服务器当前目录；执行 `tsz /path/to/file`，选择本地保存目录，下载服务器上的文件。多个文件可用 `tsz file1 file2`，目录可用 `trz -d` 上传或 `tsz -d /path/to/directory` 下载。
 
-- 可在 `~/.tssh/config` 或 `~/.tssh/password` 中配置上传文件选择框的初始目录和下载保存目录。设置 `DefaultDownloadPath` 后，下载会直接保存到该目录。
-
-  ```
-  Host *
-    EnableTrzsz yes
-    DefaultUploadPath ~/Downloads
-    DefaultDownloadPath ~/Downloads
-  ```
-
-- 设置 `EnableTrzsz No` 可禁用 `trz / tsz`，也可在命令行中使用 `-o EnableTrzsz=No`。
+- `transfer.upload_path` 设置上传起始目录，`transfer.download_path` 设置自动保存目录。设置 `transfer.trzsz` 为 `false` 可以禁用，也可以在命令行中使用 `-o EnableTrzsz=no`。这里和下文的点号表示 YAML 嵌套层级，具体写法见 [示例](config.example.yaml)。
 
 - 直接通过命令行下载时，需要使用 `-t` 分配终端：
 
@@ -165,13 +182,7 @@ python3 scripts/build.py tssh
   scoop install lrzsz / choco install lrzsz / winget install lrzsz
   ```
 
-- 在 `~/.tssh/config` 或 `~/.tssh/password` 中，配置 `EnableZmodem` 为 `No` 禁用 `rz / sz` 功能。
-
-  ```
-  Host no_zmodem
-    # tssh 专有配置也可以放在 ~/.tssh/password 中
-    EnableZmodem No
-  ```
+- 设置 `transfer.zmodem` 为 `false` 可禁用 `rz / sz`。设置 `transfer.drag_file` 为 `true` 启用拖拽，`transfer.upload_command` 可填 `rz` 或 `trz`。
 
 - 关于 `rz / sz` 进度条，己传大小和传输速度会有一点偏差，它的主要作用只是指示传输正在进行中。
 
@@ -194,336 +205,61 @@ python3 scripts/build.py tssh
   alias tsftp='sftp -S tssh'
   ```
 
-### 分组标签
-
-- 如果服务器数量很多，分组标签 `GroupLabels` 可以在按 `/` 搜索时，快速找到目标服务器。
-
-- 按 `/` 输入分组标签后，`回车`可以锁定；再按 `/` 可以输入另一个分组标签，`回车`再次锁定。
-
-- 按 `Ctrl + E` 可以清空当前搜索标签，搜索和浏览模式下均可使用。
-
-- 支持在一个 `GroupLabels` 中以空格分隔，配置多个分组标签；支持配置多个 `GroupLabels`。
-
-- 支持以通配符 \* 的形式，在多个 Host 节点配置分组标签，`tssh` 会将所有的标签汇总起来。
-
-  ```
-  # 以下 testAA 具有标签 group1 group2 label3 label4 group5
-  Host test*
-      GroupLabels group1 group2
-      GroupLabels label3
-  Host testAA
-      GroupLabels label4 group5
-  ```
-
 ### 终端保活
 
-- 在首页选中主机按 `e`，在“连接行为”中找到“自动发送保活字符”，按空格切换开关；可填写“字符保活间隔”和“保活发送字符”，按 `Ctrl+S` 保存。清空字段后继承其他匹配配置或默认值。
+协议保活使用 `server_alive_interval` 和 `server_alive_count_max`。若需要自动输入字符，在主机中填写以下配置。
 
-- SSH 协议层保活继续使用 `ServerAliveInterval` 和 `ServerAliveCountMax`。如需通过自动输入字符防止终端会话空闲超时，可以单独开启 `EnableTerminalKeepAlive`（默认关闭）。
+```yaml
+session:
+  terminal_keep_alive: true
+  terminal_keep_alive_interval: 60
+  terminal_keep_alive_chars: '\x20\b'
+```
 
-  ```
-  Host my-server
-      EnableTerminalKeepAlive Yes  # 自动发送字符开关
-      TerminalKeepAliveInterval 60  # 无键盘输入多久后发送，单位秒，必须为正整数
-      TerminalKeepAliveChars \x20   # 默认空格；也可配置 \x20\b（空格后退格）
-  ```
+仅在本地终端且远程分配了 TTY 时生效。键盘输入会重新计时，传输和控制台打开期间暂停。自动输入会影响正在运行的程序，不会额外追加回车。示例发送空格后退格。
 
-- 可配置在 `~/.tssh/config` 或 `~/.tssh/password` 中，也支持命令行 `tssh -o EnableTerminalKeepAlive=Yes my-server`。字符支持 `\xNN`、`\r`、`\n`、`\t`、`\b`、`\\` 等转义；不会额外追加回车。非法间隔或转义会产生警告并禁用本次字符保活。
-- 仅在本地终端且远程分配了 TTY 的会话中生效。键盘输入会重新计时；文件传输和 SSH 控制台打开期间暂停，会话结束后停止。自动字符相当于实际键盘输入，可能出现在命令行或影响正在运行的程序，请按主机需要开启。
+### 记住密码和交互答案
+
+密码、私钥口令和交互答案直接写在 `config.yaml` 的对应主机下。建议用单引号包住密码，保留其中的空格、反斜杠和 `#`。
+
+```yaml
+version: 1
+hosts:
+  - name: work
+    host: work.example.com
+    user: deploy
+    password: '请替换为实际密码'
+    answers:
+      - answer: 'yes'
+      - question: 'code: '
+        otp: my-otp-helper
+```
+
+`answers` 按从 1 开始的题号匹配，填写 `question` 可以按提示文本匹配。支持 `answer`、`command`、`totp` 和 `otp`。
+
+- 主机内的密码设置覆盖模板和全局配置。同一层依次尝试 `enc_password`、`password_command`、`password`。私钥口令对应 `enc_passphrase`、`passphrase_command` 和 `passphrase`。
+- 命令取标准输出并去除首尾空白，支持 `%n` 别名、`%h` 地址、`%r` 用户、`%p` 端口和 `%%` 字面百分号。只加载可信配置。
+- `tssh --enc-secret` 的编码可用程序内置密钥还原。在 Unix 上建议将 `~/.tssh` 权限设为 `0700`，`config.yaml` 权限设为 `0600`。避免将实际凭据提交到版本库。
 
 ### 自动交互
 
-- 支持类似 `expect` 的自动交互功能，在登录服务器之后，自动匹配服务器的输出，然后自动输入。
-
-  ```
-  Host auto
-      ExpectCount 2  # 配置自动交互的次数，默认是 0 即无自动交互
-      ExpectTimeout 30  # 配置自动交互的超时时间（单位：秒），默认是 30 秒
-      ExpectPattern1 *assword  # 配置第一个自动交互的匹配表达式
-      ExpectSendText1 123456\r  # 配置第一个自动输入（明文），需要指定 \r 才会发送回车
-      ExpectPattern2 hostname*$  # 配置第二个自动交互的匹配表达式
-      ExpectSendText2 echo tssh expect\r  # 配置第二个自动输入（明文），需要指定 \r 才会发送回车
-  ```
-
-- 在每个 `ExpectPattern?` 匹配之前，如果遇到可选的匹配则自动输入，用法如下：
-
-  ```
-  Host case
-      ExpectCount 1  # 配置自动交互的次数，默认是 0 即无自动交互
-      ExpectPattern1 hostname*$  # 配置第一个自动交互的匹配表达式
-      ExpectSendText1 ssh xxx\r  # 配置第一个自动输入
-      ExpectCaseSendText1 yes/no y\r  # 在 ExpectPattern1 匹配之前，若遇到 yes/no 则发送 y 并回车
-      ExpectCaseSendText1 y/n yes\r   # 在 ExpectPattern1 匹配之前，若遇到 y/n 则发送 yes 并回车
-  ```
-
-- 在匹配到指定输出时，自动生成 `totp` 2FA 双因子验证码，然后自动输入，用法如下：
-
-  ```
-  Host totp
-      ExpectCount 1  # 配置自动交互的次数，默认是 0 即无自动交互
-      ExpectPattern1 token:  # 配置第一个自动交互的匹配表达式
-      ExpectSendTotp1 xxxxx  # 配置 totp 的 secret（明文），一般可通过扫二维码获得
-  ```
-
-- 在匹配到指定输出时，执行指定的命令获取动态密码，然后自动输入，用法如下：
-
-  ```
-  Host otp
-      ExpectCount 1  # 配置自动交互的次数，默认是 0 即无自动交互
-      ExpectPattern1 token:  # 配置第一个自动交互的匹配表达式
-      ExpectSendOtp1 oathtool --totp -b xxxxx  # 配置获取动态密码的命令（明文）
-  ```
-
-- 可能有些服务器不支持连着发送数据，如输入 `1\r`，要求在 `1` 之后有一点延迟，然后再 `\r` 回车，则可以用 `\|` 间开。
-
-  ```
-  Host sleep
-      ExpectCount 2  # 配置自动交互的次数，默认是 0 即无自动交互
-      ExpectSleepMS 100  # 当要间开输入时，sleep 的毫秒数，默认 100ms
-      ExpectPattern1 x>  # 配置第一个自动交互的匹配表达式
-      ExpectSendText1 1\|\r  # 配置第一个自动输入，在发送 1 之后，先 sleep 100ms，再发送 \r 回车
-      ExpectPattern2 y>  # 配置第二个自动交互的匹配表达式
-      ExpectSendText2 \|1\|\|\r  # 先 sleep 100ms，然后发送 1，再 sleep 200ms，最后发送 \r 回车
-  ```
-
-- 有些服务器连密码也不支持连着发送，则需要配置 `ExpectPassSleep`，默认为 `no`，可配置为 `each` 或 `enter`：
-
-  - 配置 `ExpectPassSleep each` 则每输入一个字符就 sleep 一小段时间，默认 100 毫秒，可配置 `ExpectSleepMS` 进行调整。
-  - 配置 `ExpectPassSleep enter` 则只是在发送 `\r` 回车之前 sleep 一小段时间，默认 100 毫秒，可配置 `ExpectSleepMS` 进行调整。
-
-- 配置 `ExpectPattern2` 时，可先手动登录，选取第二次提示中稳定的一段文字作为匹配模式。`tssh --debug` 会记录匹配结果和捕获字节数，省略收发的原文。
-
-### 记住密码
-
-- 推荐使用公钥认证登录，可参考 openssh 的文档，或者参考 tssh wiki [公钥认证登录](https://github.com/trzsz/trzsz-ssh/wiki/%E5%85%AC%E9%92%A5%E8%AE%A4%E8%AF%81%E7%99%BB%E5%BD%95)。
-
-- 如果只能使用密码登录，建议至少设置一下配置文件的权限，如：
-
-  ```sh
-  chmod 700 ~/.ssh && chmod 600 ~/.ssh/password ~/.ssh/config
-  ```
-
-- 下面配置 `test1` 和 `test2` 的密码是 `123456`，其他以 `test` 开头的密码是 `111111`：
-
-  ```
-  # tssh 专有配置也可以放在 ~/.tssh/password 中
-  Host test1 test2
-      Password 123456
-
-  # ~/.ssh/config 和 ~/.ssh/password 是支持通配符的，tssh 会使用第一个匹配到的值。
-  # 这里希望 test2 使用区别于其他 test* 的密码，所以将 test* 放在了 test2 的后面。
-
-  Host test*
-      Password 111111
-  ```
-
-- 密码包含 `#` 等特殊字符时，可以运行 `tssh --enc-secret`，在隐藏输入的提示中输入密码，得到每次都不同的密文。将输出配置为 `encPassword`，tssh 登录时会自动解密。下面的示例密文解密后是 ``example\_52;with@'#symbols``：
-
-  ```
-  Host special-password
-      encPassword 50431eb14e84bac5ca60885455034e6869e1235ea71d32a5cf067804ffc5039cc6aae926eb784a492c9ddef92ab8e68a638fe32dd7cf
-  ```
-
-  `encPassword` 使用兼容旧版本的 AES-GCM 格式，但解密密钥内置在 tssh 中，本质上只能避免明文直接暴露，不能替代密码管理器或文件权限保护。如果同时配置，读取优先级为 `encPassword`、`PasswordCommand`、`Password`；无效的 `encPassword` 会产生警告并回退。
-
-- 如果记住密码后还是要求输入密码，可能是需要[记住答案](#%E8%AE%B0%E4%BD%8F%E7%AD%94%E6%A1%88)，可配置 `QuestionAnswer1` 试试：
-
-  ```
-  Host test1
-      QuestionAnswer1 123456
-  ```
-
-- 如果启用了 `ControlMaster` 多路复用，或者是在旧版本 `Warp` 终端，需要使用前面 `自动交互` 的方式实现记住密码的效果。配置方式请参考前面 `自动交互`，加上 `Ctrl` 前缀即可，如：
-
-  ```
-  Host ctrl
-      CtrlExpectCount 1  # 配置自动交互的次数，一般只要输入一次密码
-      CtrlExpectPattern1 *assword    # 配置密码提示语的匹配表达式
-      CtrlExpectSendText1 123456\r  # 配置明文密码并发送回车
-  ```
-
-- 支持记住私钥的`Passphrase`（ 推荐使用 `ssh-agent` ）。支持与 `IdentityFile` 一起配置, 支持使用私钥文件名代替 Host 别名设置通用密钥的 `Passphrase`。举例：
-
-  ```
-  # IdentityFile 和 Passphrase 一起配置
-  Host test1
-      IdentityFile /path/to/id_rsa
-      Passphrase 123456
-
-  # 在 ~/.ssh/config 中配置通用私钥 ~/.ssh/id_ed25519 对应的 Passphrase
-  # 可以加上通配符 * 以避免 tssh 搜索和选择时，文件名出现在服务器列表中。
-  Host id_ed25519*
-      Passphrase 111111
-
-  # 在 ~/.ssh/password 中配置则不需要通配符*，也不会出现在服务器列表中。
-  Host id_rsa
-      Passphrase 111111
-  ```
-
-- `记住密码`之后还提示输入密码？可能服务器的认证方式是 `keyboard interactive`，请参考下文`记住答案`。
-
-### 外部密码管理器
-
-- 对于任何密钥配置项（如 `Password`、`Passphrase`、`QuestionAnswer1`、`TotpSecret1`），可以在配置项名称后加 `Command` 后缀，通过外部命令在运行时获取密钥。命令的标准输出（去除首尾空白）将作为密钥值。
-
-- 命令中支持以下 token，执行前会自动展开：
-
-  | Token | 展开为 |
-  | ----- | ------ |
-  | `%n`  | Host 别名（ssh config 中的 `Host` 值） |
-  | `%h`  | 远程主机名（`HostName`） |
-  | `%r`  | 远程用户名（`User`） |
-  | `%p`  | 远程端口（`Port`） |
-  | `%%`  | 字面量 `%` |
-
-- 优先级：`enc{Key}`（加密）> `{Key}Command`（外部命令）> `{Key}`（明文）。
-
-- 各种密码管理器配置示例：
-
-  ```
-  # gopass (https://github.com/gopass-io/gopass)
-  Host server1
-      PasswordCommand gopass show -o ssh/%n
-      PassphraseCommand gopass show -o ssh/%n/passphrase
-
-  # pass (https://www.passwordstore.org)
-  Host server2
-      PasswordCommand pass show ssh/%n
-
-  # 1Password CLI
-  Host server3
-      PasswordCommand op read "op://Vault/ssh-%n/password"
-
-  # macOS 钥匙串
-  Host server4
-      PasswordCommand security find-generic-password -a %r -s %n -w
-
-  # Bitwarden CLI
-  Host server5
-      PasswordCommand bw get password ssh-%n
-
-  # HashiCorp Vault
-  Host server6
-      PasswordCommand vault kv get -field=password secret/ssh/%n
-
-  # 为所有主机使用统一命令
-  Host *
-      PasswordCommand gopass show -o ssh/%n
-  ```
-
-### 记住答案
-
-- 除了私钥和密码，还有一种登录方式，英文叫 keyboard interactive ，是服务器返回一些问题，客户端提供正确的答案就能登录，很多自定义的一次性密码就是利用这种方式实现的。
-
-- 对于只有一个问题，且答案（密码）固定不变的，只要配置 `QuestionAnswer1` 即可。对于有多个问题的，可以按问题的序号进行配置，也可以按问题的 hex 编码进行配置。
-
-- 使用 `tssh --debug` 登录，会输出问题的 hex 编码，从而知道该如何使用 hex 编码进行配置。配置举例：
-
-  ```
-  # tssh 专有配置也可以放在 ~/.tssh/password 中
-  Host test1
-      QuestionAnswer1 答案一
-  Host test2
-      QuestionAnswer1 答案一
-      QuestionAnswer2 答案二
-      QuestionAnswer3 答案三
-  Host test3
-      6e616d653a20 my_name  # 其中 `6e616d653a20` 是问题 `name: ` 的 hex 编码
-      636f64653a20 my_code  # 其中 `636f64653a20` 是问题 `code: ` 的 hex 编码, `my_code` 是明文答案
-  ```
-
-- 对于 `totp` 2FA 双因子验证码，则可以如下配置（同样支持按序号或 hex 编码进行配置）：
-
-  ```
-  Host totp
-      TotpSecret1 xxxxx  # 按序号配置 totp 的 secret（明文），一般可通过扫二维码获得
-      totp636f64653a20 xxxxx  # 按 `code: ` 的 hex 编码 `636f64653a20` 配置 totp 的 secret（明文）
-  ```
-
-- 对于可以通过命令行获取到的动态密码，则可以如下配置（同样支持按序号或 hex 编码进行配置）：
-
-  ```
-  Host otp
-      OtpCommand1 oathtool --totp -b xxxxx  # 按序号配置获取动态密码的命令
-      otp636f64653a20 oathtool --totp -b xxxxx  # 按 `code: ` 的 hex 编码 `636f64653a20` 配置获取动态密码的命令
-  ```
-
-- 可以自己实现获取动态密码的程序，指定 `%q` 参数可以得到问题内容，将动态密码输出到 stdout 并正常退出即可。为保护认证信息，即使启用 `--debug`，tssh 也会省略认证命令的参数和标准错误输出。配置举例（序号代表第几个问题，一般只有一个问题，只需配置 `OtpCommand1` 即可）：
-
-  ```
-  Host custom_otp_command
-      OtpCommand1 /path/to/your_own_program %q
-      OtpCommand2 python C:\your_python_code.py %q
-  ```
-
-- 如果启用了 `ControlMaster` 多路复用，或者是在旧版本 `Warp` 终端，请参考前面 `自动交互` 加 `Ctrl` 前缀来实现。
-
-  ```
-  Host ctrl_totp
-      CtrlExpectCount 1  # 配置自动交互的次数
-      CtrlExpectPattern1 code:  # 配置密码提示语的匹配表达式（这里以 2FA 验证码举例）
-      CtrlExpectSendTotp1 xxxxx  # 配置 totp 的 secret（明文），一般可通过扫二维码获得
-
-  Host ctrl_otp
-      CtrlExpectCount 1  # 配置自动交互的次数
-      CtrlExpectPattern1 token:  # 配置密码提示语的匹配表达式（这里以动态密码举例）
-      CtrlExpectSendOtp1 oathtool --totp -b xxxxx  # 配置获取动态密码的命令（明文）
-  ```
-
-### 配置注释
-
-- `tssh` 配置中的注释基本与 `openssh` 一致，详见下表：
-
-  | 注释                  | openssh |  tssh  |
-  | :-------------------- | :-----: | :----: |
-  | `#` 开头的配置行      | 是注释  | 是注释 |
-  | `Key Value # Comment` | 看情况  | 是注释 |
-  | `Key=Value # Comment` | 看情况  | 非注释 |
-
-- `#` 开头的配置行，`openssh` 和 `tssh` 都会认为是注释。
-- `Key Value # Comment` 配置（没有 `=` 号），`openssh` 有些情况认为 `#` 后的内容是注释，有些情况认为不是注释；`tssh` 一律认为 `#` 后的内容是注释。
-- `Key=Value # Comment` 配置（有 `=` 号），`openssh` 有些情况认为 `#` 后的内容是注释，有些情况认为不是注释；`tssh` 一律认为 `#` 后的内容不是注释。
-
-### Wayland 集成
-
-- 在 `~/.tssh/config` 或 `~/.tssh/password` 中，配置 `EnableWaypipe` 为 `Yes` 启用 Wayland (waypipe) 集成功能。
-
-  ```
-  Host xxx
-    # tssh 专有配置也可以放在 ~/.tssh/password 中
-    EnableWaypipe Yes
-  ```
-
-- 启用 Wayland (waypipe) 集成功能后，无需再显式使用 waypipe 程序，tssh 将在后台自动运行 waypipe 程序。
-
-- 如果客户端 waypipe 程序在 PATH 路径下找不到，可以通过 `WaypipeClientPath` 配置指定 waypipe 程序的路径。
-
-- 如果服务端 waypipe 程序在 PATH 路径下找不到，可以通过 `WaypipeServerPath` 配置指定 waypipe 程序的路径。
-
-- 可以根据需要，通过 `WaypipeClientOption` 和 `WaypipeServerOption` 配置指定 waypipe 程序的一些参数，注意不要指定 `-s`、`--socket`、`--login-shell`、`--display`、`client`、`server` 这些参数，配置举例：
-
-  ```
-  Host xxx
-    EnableWaypipe Yes
-    WaypipeClientPath /usr/bin/waypipe
-    WaypipeServerPath /usr/bin/waypipe
-    WaypipeClientOption -c lz4
-    WaypipeServerOption -c lz4
-  ```
-
-### 剪贴板集成
-
-- 在 `~/.tssh/config` 或 `~/.tssh/password` 中，配置 `EnableOSC52` 为 `Yes` 启用剪贴板集成功能。
-
-  ```
-  Host *
-    # tssh 专有配置也可以放在 ~/.tssh/password 中
-    EnableOSC52 Yes
-  ```
-
-- 启用剪贴板集成功能后，支持远程服务器通过 OSC52 序列写入本地剪贴板。
-
-- 在 Linux 系统，剪贴板集成功能需要安装 `xclip` 或 `xsel` 命令。
+`expect` 在登录后按顺序匹配输出。系统 SSH 建立复用连接时使用 `ctrl_expect`。示例为主机下的字段。
+
+```yaml
+expect_timeout: 30
+expect_sleep_ms: 100
+expect:
+  - pattern: '*$'
+    send: 'pwd\r'
+  - pattern: 'token:'
+    otp: my-otp-helper
+```
+
+`*` 匹配任意文本，`?` 匹配一个字符。`send` 支持 `\r` 回车、`\n` 换行、`\t` 制表符和 `\|` 暂停。推荐使用 YAML 单引号保留反斜杠。每步可选择 `send`、`otp` 或 `totp`，也可用 `cases` 数组配置匹配主提示前的可选应答，例如 `cases: ['y/n yes\r']`。`expect_pass_sleep` 可填 `no`、`each` 或 `enter`。主连接对应选项使用 `ctrl_` 前缀。
+
+### Wayland 和剪贴板
+
+`waypipe: true` 启用 Wayland 转发。可用 `waypipe_client_path`、`waypipe_server_path` 指定程序路径，用 `waypipe_client_option`、`waypipe_server_option` 指定参数。`session.osc52` 设为 `true` 时允许远程应用写入本地剪贴板。Linux 需要 `xclip` 或 `xsel`。
 
 ### SSH 控制台
 
@@ -535,15 +271,7 @@ python3 scripts/build.py tssh
 
 - 上面 `(` 与 ``:` 之间的字符是快捷键，兼容 OpenSSH escape sequences，例如回车后 `~.` 可以快速退出当前 SSH 会话。
 
-- 可通过 `EscapeChar` 选项配置进入 SSH 控制台的转义字符（ 默认是 `~` ），只支持一个字符，或者 ^ 带一个字母，并且不能与其他快捷键冲突。
-
-- 可通过 `ConsoleEscapeTime` 选项配置按下 `回车` 键后多少秒内按下 `~` 键即进入 SSH 控制台，默认值是 `1` 秒，可以配置为 `0` 禁用控制台功能：
-
-  ```
-  Host xxx
-    EscapeChar ~
-    ConsoleEscapeTime 1
-  ```
+- `escape_char` 默认为 `'~'`。`console_escape_time` 控制按下回车后触发控制台的时间窗口，默认 1 秒，设为 0 禁用。
 
 ### 其他功能
 
@@ -557,20 +285,10 @@ python3 scripts/build.py tssh
   PROMPT_COMMAND='echo -ne "\033]0;${USER}@${HOSTNAME}: ${PWD}\007"'
   ```
 
-  - 如果在主机配置中设置了 `SetTerminalTitle Yes`，则会在登录后自动设置终端标题，但是服务器上的 `PROMPT_COMMAND` 会覆盖 `tssh` 设置的标题。
+  - 如果在主机配置中设置了 `session.title` 为 `true`，则会在登录后自动设置终端标题，但是服务器上的 `PROMPT_COMMAND` 会覆盖 `tssh` 设置的标题。
   - 在 `tssh` 退出后不会重置为原来的标题，你需要在本地 shell 中设置 `PROMPT_COMMAND`，让它覆盖 `tssh` 设置的标题。
 
-- 支持 DNS SRV，假设你家里有多台主机，但你只有一个公网 IP，你可以像下面这样设置 SRV 记录，并在 `~/.ssh/config` 中类似配置：
-
-  ```sh
-  $ dig +short _ssh._tcp.myhost.mydomain.com SRV
-  1 1 22029 gateway.mydomain.com.
-  ```
-
-  ```
-  Host xxx
-    DnsSrvName myhost.mydomain.com
-  ```
+- 在主机中配置 `dns_srv_name: myhost.mydomain.com` 可使用 DNS SRV 查询 SSH 地址和端口。
 
 ### 故障排除
 
@@ -599,7 +317,3 @@ python3 scripts/build.py tssh
   - 可以尝试在 [Cygwin](https://www.cygwin.com/)、[MSYS2](https://www.msys2.org/) 或 [Git Bash](https://www.atlassian.com/git/tutorials/git-bash) 内使用 `tssh`。
 
   - 从 `v0.1.21` 起，默认的 Windows 版本不再支持 Windows7，需要在 [Releases](https://github.com/trzsz/trzsz-ssh/releases) 中下载带有 `win7` 关键字的版本来使用。
-
-- 如果在 `~/.ssh/config` 中配置了 `tssh` 特有的配置项后，标准 `ssh` 报错 `Bad configuration option`。
-
-  - 请将 tssh 专有配置移动到 `~/.tssh/config` 或 `~/.tssh/password` 中。配置项直接使用 `Key Value` 格式书写。

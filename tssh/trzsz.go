@@ -61,10 +61,10 @@ func isConfigYes(value string) bool {
 }
 
 func getTransferOptions(args *sshArgs) transferOptions {
-	enableTrzsz := !isConfigNo(getExOptionConfig(args, "EnableTrzsz"))
-	enableZmodem := !isConfigNo(getExOptionConfig(args, "EnableZmodem"))
-	enableDragFile := args.DragFile || isConfigYes(getExOptionConfig(args, "EnableDragFile"))
-	enableOSC52 := isConfigYes(getExOptionConfig(args, "EnableOSC52"))
+	enableTrzsz := !isConfigNo(getOptionConfig(args, "EnableTrzsz"))
+	enableZmodem := !isConfigNo(getOptionConfig(args, "EnableZmodem"))
+	enableDragFile := args.DragFile || isConfigYes(getOptionConfig(args, "EnableDragFile"))
+	enableOSC52 := isConfigYes(getOptionConfig(args, "EnableOSC52"))
 	return transferOptions{
 		enableTrzsz:    enableTrzsz,
 		enableZmodem:   enableZmodem,
@@ -75,7 +75,7 @@ func getTransferOptions(args *sshArgs) transferOptions {
 }
 
 func getDragFileUploadCommand(args *sshArgs) string {
-	if dragFileUploadCommand := getExOptionConfig(args, "DragFileUploadCommand"); dragFileUploadCommand != "" {
+	if dragFileUploadCommand := getOptionConfig(args, "DragFileUploadCommand"); dragFileUploadCommand != "" {
 		return dragFileUploadCommand
 	}
 	return "rz"
@@ -127,9 +127,9 @@ func newTransferFilter(sshConn *sshConnection, clientIn io.Reader, clientOut io.
 	trzsz.SetAffectedByWindows(false)
 	args := sshConn.param.args
 	// custom configuration
-	defaultUploadPath := getExOptionConfig(args, "DefaultUploadPath")
-	defaultDownloadPath := getExOptionConfig(args, "DefaultDownloadPath")
-	progressColorPair := getExOptionConfig(args, "ProgressColorPair")
+	defaultUploadPath := getOptionConfig(args, "DefaultUploadPath")
+	defaultDownloadPath := getOptionConfig(args, "DefaultDownloadPath")
+	progressColorPair := getOptionConfig(args, "ProgressColorPair")
 	dragFileUploadCommand := getDragFileUploadCommand(args)
 
 	// create a transfer filter for trzsz, zmodem, drag upload, and OSC52

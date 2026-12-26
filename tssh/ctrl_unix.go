@@ -29,14 +29,14 @@ package tssh
 import (
 	"bufio"
 	"context"
-	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -45,7 +45,6 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
-	"github.com/trzsz/ssh_config"
 )
 
 const kOpenSSH = "ssh"
@@ -227,52 +226,25 @@ func (c *controlMaster) quit(exitCh <-chan struct{}) {
 	timer.Stop()
 }
 
-// Ignore only tssh extensions. OpenSSH still validates all options it supports.
-const controlIgnoreUnknown = "GroupLabels,HideHost,Password,PasswordCommand,Passphrase,PassphraseCommand,enc*," +
-	"QuestionAnswer*,Totp*,Otp*,Expect*,CtrlExpect*,Enable*,DragFileUploadCommand," +
-	"DefaultUploadPath,DefaultDownloadPath,ProgressColorPair,SetTerminalTitle,ConsoleEscapeTime,TerminalKeepAliveInterval,TerminalKeepAliveChars,DnsSrvName,Waypipe*"
-
-func controlIgnoredOptions(args *sshArgs) string {
-	patterns := []string{controlIgnoreUnknown}
-	if configured := getOptionConfig(args, "IgnoreUnknown"); configured != "" {
-		patterns = append(patterns, configured)
+// Only native options are allowed into the child config and ssh argv.
+// In particular, never forward credentials, Expect steps or tssh extensions.
+func controlOption(key string) bool {
+	switch strings.ToLower(key) {
+	case "hostname", "user", "port", "addressfamily", "proxyjump", "proxycommand", "controlmaster", "controlpath", "controlpersist",
+		"stricthostkeychecking", "preferredauthentications", "hostkeyalias", "identityagent", "ciphers", "hostkeyalgorithms", "pubkeyacceptedalgorithms",
+		"macs", "kexalgorithms", "loglevel", "streamlocalbindmask", "forwardx11timeout", "xauthlocation", "canonicalizehostname", "canonicalizemaxdots",
+		"connecttimeout", "serveraliveinterval", "serveralivecountmax", "identitiesonly", "passwordauthentication", "pubkeyauthentication",
+		"kbdinteractiveauthentication", "gssapiauthentication", "forwardagent", "forwardx11", "forwardx11trusted", "gatewayports",
+		"clearallforwardings", "exitonforwardfailure", "streamlocalbindunlink", "compression", "canonicalizefallbacklocal", "batchmode", "tcpkeepalive",
+		"identityfile", "certificatefile", "userknownhostsfile", "globalknownhostsfile", "canonicaldomains", "sendenv", "setenv",
+		"localforward", "remoteforward", "dynamicforward":
+		return true
 	}
-	// Keyboard-interactive answers may use a hex-encoded question as the key.
-	// Include every scope: OpenSSH validates unknown options in inactive blocks
-	// too, and the native child reads the same Include files as the parent.
-	var collect func(*ssh_config.Config)
-	collect = func(config *ssh_config.Config) {
-		if config == nil {
-			return
-		}
-		for _, host := range config.Hosts {
-			for _, node := range host.Nodes {
-				switch node := node.(type) {
-				case *ssh_config.KV:
-					key := strings.TrimSuffix(strings.ToLower(node.Key), "command")
-					if _, err := hex.DecodeString(key); key != "" && err == nil {
-						patterns = append(patterns, node.Key)
-					}
-				case *ssh_config.Include:
-					for _, path := range node.GetPaths() {
-						collect(node.GetFiles()[path])
-					}
-				}
-			}
-		}
-	}
-	collect(args.settings().config)
-	return strings.Join(patterns, ",")
+	return false
 }
 
-func controlMasterArgs(param *sshParam) []string {
-	cmdArgs := []string{"-T", "-oRemoteCommand=none",
-		"-oIgnoreUnknown=" + controlIgnoredOptions(param.args),
-		"-oConnectTimeout=" + strconv.Itoa(int(getConnectTimeout(param.args)/time.Second))}
-	configPath := "none"
-	if cfg := param.args.settings(); cfg != nil && isFileExist(cfg.configPath) {
-		configPath = cfg.configPath
-	}
+func controlMasterArgs(param *sshParam, configPath string) []string {
+	cmdArgs := []string{"-T", "-oRemoteCommand=none", "-oConnectTimeout=" + strconv.Itoa(int(getConnectTimeout(param.args)/time.Second))}
 	cmdArgs = append(cmdArgs, "-F", configPath, "-oHostName="+param.host, "-l", param.user, "-p", param.port)
 
 	args := param.args
@@ -326,7 +298,7 @@ func controlMasterArgs(param *sshParam) []string {
 	}
 
 	for key, values := range args.Option.options {
-		if key == "remotecommand" || promptSecretKey(key) {
+		if !controlOption(key) {
 			continue
 		}
 		for _, value := range values {
@@ -342,24 +314,69 @@ func controlMasterArgs(param *sshParam) []string {
 	return cmdArgs
 }
 
+func writeControlOptions(out *strings.Builder, v configValues) error {
+	for _, key := range slices.Sorted(maps.Keys(v)) {
+		entry := v[key]
+		if !controlOption(key) {
+			continue
+		}
+		var args []string
+		for _, value := range entry.values {
+			if value == "" {
+				continue
+			}
+			if strings.ContainsAny(value, "\r\n\x00") {
+				return fmt.Errorf("invalid %s", entry.key)
+			}
+			switch key {
+			case "proxycommand", "localforward", "remoteforward", "dynamicforward":
+				// A command or a pair of endpoints already contains its argument separators.
+			default:
+				if strings.ContainsAny(value, " \t#\"'\\") {
+					value = strconv.Quote(value)
+				}
+			}
+			switch key {
+			case "userknownhostsfile", "globalknownhostsfile", "canonicaldomains", "setenv", "sendenv":
+				args = append(args, value)
+			default:
+				fmt.Fprintf(out, "  %s %s\n", entry.key, value)
+			}
+		}
+		if len(args) > 0 {
+			fmt.Fprintf(out, "  %s %s\n", entry.key, strings.Join(args, " "))
+		}
+	}
+	return nil
+}
+
+// ProxyJump children inherit -F. Each named host gets its fully resolved
+// options exactly once, even for cumulative options such as IdentityFile.
 func controlConfigContent(args *sshArgs) (string, error) {
-	content := "IgnoreUnknown " + controlIgnoredOptions(args) + "\n"
-	if cfg := args.settings(); cfg != nil && isFileExist(cfg.configPath) {
-		path, err := filepath.Abs(cfg.configPath)
-		if err != nil {
+	cfg := args.settings()
+	cfg.doLoadConfig()
+	if cfg.loadErr != nil {
+		return "", cfg.loadErr
+	}
+	var out strings.Builder
+	var exclusions []string
+	for _, h := range cfg.config.hosts {
+		fmt.Fprintf(&out, "Host %s\n", h.Name)
+		if err := writeControlOptions(&out, cfg.config.byName[h.Name]); err != nil {
 			return "", err
 		}
-		content += "Include " + strconv.Quote(path) + "\n"
+		exclusions = append(exclusions, "!"+h.Name)
 	}
-	return content, nil
+	if len(cfg.config.defaults) > 0 {
+		fmt.Fprintf(&out, "Host * %s\n", strings.Join(exclusions, " "))
+		if err := writeControlOptions(&out, cfg.config.defaults); err != nil {
+			return "", err
+		}
+	}
+	return out.String(), nil
 }
 
 func startControlMaster(param *sshParam, sshPath string) error {
-	cmdArgs := controlMasterArgs(param)
-	// OpenSSH propagates -F to ProxyJump children, but not command-line
-	// IgnoreUnknown. Put the extension rules in a wrapper config so every hop
-	// can read the same tssh configuration. Once login completes, all children
-	// have read it and the temporary wrapper can be removed.
 	config, err := os.CreateTemp("", "tssh-control-*.conf")
 	if err != nil {
 		return err
@@ -376,12 +393,7 @@ func startControlMaster(param *sshParam, sshPath string) error {
 	if err := config.Close(); err != nil {
 		return err
 	}
-	for i := 0; i+1 < len(cmdArgs); i++ {
-		if cmdArgs[i] == "-F" {
-			cmdArgs[i+1] = config.Name()
-			break
-		}
-	}
+	cmdArgs := controlMasterArgs(param, config.Name())
 
 	param.args.debug("starting control master: %s", sshPath)
 

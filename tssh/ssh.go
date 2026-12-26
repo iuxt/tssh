@@ -145,7 +145,7 @@ type SshSession interface {
 type SshArgs struct {
 
 	// Destination specifies the remote server to log in to.
-	// e.g., alias in ~/.ssh/config, [user@]hostname[:port].
+	// e.g., alias in ~/.tssh/config.yaml, [user@]hostname[:port].
 	Destination string
 
 	// IPv4Only forces ssh to use IPv4 addresses only
@@ -166,7 +166,7 @@ type SshArgs struct {
 	// CipherSpec specifies the cipher for encrypting the session
 	CipherSpec string
 
-	// ConfigFile specifies the per-user configuration file
+	// ConfigFile specifies the YAML configuration file
 	ConfigFile string
 
 	// ProxyJump specifies the jump hosts separated by comma characters

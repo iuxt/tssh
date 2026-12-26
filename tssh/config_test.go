@@ -28,12 +28,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/trzsz/ssh_config"
 )
 
 func TestInitUserConfigDoesNotLoadGlobalConfig(t *testing.T) {
@@ -52,8 +50,7 @@ func TestInitUserConfigDoesNotLoadGlobalConfig(t *testing.T) {
 		[]byte("ConfigPath = /xdg/config\nExConfigPath = /xdg/password\n"), 0600))
 
 	require.NoError(t, initUserConfig(""))
-	assert.Equal(t, filepath.Join(home, ".tssh", "config"), userConfig.configPath)
-	assert.Equal(t, filepath.Join(home, ".tssh", "password"), userConfig.exConfigPath)
+	assert.Equal(t, filepath.Join(home, ".tssh", "config.yaml"), userConfig.configPath)
 
 	require.NoError(t, initUserConfig("~/custom-config"))
 	assert.Equal(t, filepath.Join(home, "custom-config"), userConfig.configPath)
@@ -77,7 +74,7 @@ func TestWindowsKnownHostsPathFromConfig(t *testing.T) {
 	previous := userConfig
 	defer func() { userConfig = previous }()
 
-	config, err := ssh_config.Decode(strings.NewReader("Host test-host\n  UserKnownHostsFile C:\\Users\\test\\known_hosts\n"))
+	config, err := parseConfig([]byte("version: 1\nhosts: [{name: test-host, user_known_hosts_files: ['C:\\Users\\test\\known_hosts']}]"))
 	require.NoError(t, err)
 	userConfig = &tsshConfig{config: config}
 	args := &sshArgs{Destination: "test-host"}

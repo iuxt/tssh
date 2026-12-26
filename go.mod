@@ -22,11 +22,11 @@ require (
 	github.com/trzsz/iterm2 v0.2.1
 	github.com/trzsz/pageant v0.1.1
 	github.com/trzsz/shellescape v1.6.0
-	github.com/trzsz/ssh_config v1.3.8
 	github.com/trzsz/trzsz-go v1.2.1-0.20260410165008-9be4a4a9e14b
 	golang.org/x/crypto v0.51.0
 	golang.org/x/sys v0.44.0
 	golang.org/x/term v0.43.0
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
@@ -71,9 +71,6 @@ require (
 	golang.org/x/text v0.37.0 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
-	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
 replace github.com/trzsz/trzsz-go => ./third_party/trzsz-go
-
-replace github.com/trzsz/ssh_config => ./third_party/ssh_config

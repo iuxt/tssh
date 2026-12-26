@@ -29,187 +29,174 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
-	"github.com/trzsz/ssh_config"
+	"gopkg.in/yaml.v3"
 )
 
-// Edits operate on source lines so unrelated directives, comments, unsupported
-// Match blocks, and whitespace survive without a parser round trip.
-type hostConfigBlock struct {
-	start, end int
-	aliases    []string
-	values     map[string][]string
-}
-
-func (b hostConfigBlock) matches(alias string) bool {
-	host := &ssh_config.Host{}
-	for _, value := range b.aliases {
-		pattern, err := ssh_config.NewPattern(value)
-		if err != nil {
-			return false
-		}
-		host.Patterns = append(host.Patterns, pattern)
-	}
-	return host.Matches(alias)
-}
-
-type hostConfigInclude struct {
-	directive *ssh_config.Include
-	host      *ssh_config.Host
-	documents []*hostConfigDocument
-}
-
 type hostConfigDocument struct {
-	path     string
-	original []byte
-	lines    []string
-	newline  string
-	blocks   []hostConfigBlock
-	comments map[int]string
-	includes []*hostConfigInclude
+	path, configPath string
+	original         []byte
+	hosts            []yamlHost
 }
 
-func configLineParts(line string) (string, string) {
-	line = strings.TrimSpace(line)
-	end := strings.IndexFunc(line, func(r rune) bool { return unicode.IsSpace(r) || r == '=' })
-	if end < 0 {
-		return strings.ToLower(line), ""
+func (c *tsshConfig) document() (*hostConfigDocument, error) {
+	c.doLoadConfig()
+	if c.loadErr != nil {
+		return nil, c.loadErr
 	}
-	return strings.ToLower(line[:end]), strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line[end:]), "="))
-}
-
-func readHostConfigDocument(path string, allowMissing bool) (*hostConfigDocument, error) {
-	path, err := filepath.Abs(path)
+	path, err := filepath.Abs(c.configPath)
 	if err != nil {
 		return nil, err
 	}
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
+	} else if _, linkErr := os.Lstat(path); linkErr == nil {
+		return nil, fmt.Errorf("配置路径不可读取：%s", path)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil && !(allowMissing && os.IsNotExist(err)) {
-		return nil, err
-	}
-	if err != nil {
-		// A dangling link is not a missing configuration file we can safely create.
-		if _, linkErr := os.Lstat(path); linkErr == nil {
-			return nil, fmt.Errorf("配置路径不可读取：%s", path)
-		}
-	}
-	parsed, err := ssh_config.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("解析配置失败：%w", err)
-	}
-	newline := "\n"
-	if bytes.Contains(data, []byte("\r\n")) {
-		newline = "\r\n"
-	}
-	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	d := &hostConfigDocument{path: path, original: data, lines: lines, newline: newline, comments: map[int]string{}}
-	for i, line := range lines {
-		key, value := configLineParts(line)
-		if key != "host" && key != "match" {
-			continue
-		}
-		if len(d.blocks) > 0 {
-			d.blocks[len(d.blocks)-1].end = i
-		}
-		block := hostConfigBlock{start: i, end: len(lines), values: map[string][]string{}}
-		if key == "host" {
-			value, _, _ = strings.Cut(value, "#")
-			block.aliases = strings.Fields(value)
-		}
-		d.blocks = append(d.blocks, block)
-	}
-	for _, host := range parsed.Hosts {
-		for _, node := range host.Nodes {
-			if inc, ok := node.(*ssh_config.Include); ok {
-				d.includes = append(d.includes, &hostConfigInclude{directive: inc, host: host})
-			}
-			kv, ok := node.(*ssh_config.KV)
-			if !ok {
-				continue
-			}
-			line := kv.Pos().Line - 1
-			if kv.Comment != "" {
-				d.comments[line] = kv.Comment
-			}
-			for i := range d.blocks {
-				block := &d.blocks[i]
-				if line > block.start && line < block.end {
-					key := strings.ToLower(kv.Key)
-					block.values[key] = append(block.values[key], kv.Value)
-					break
-				}
-			}
-		}
-	}
-	return d, nil
+	return &hostConfigDocument{path, c.configPath, c.original, c.config.hosts}, nil
 }
 
-// Retain Include edges and their evaluation order as well as a unique list of
-// documents for duplicate-alias checks. A file may be included in several scopes.
-func hostConfigDocuments(path string) ([]*hostConfigDocument, error) {
-	var documents []*hostConfigDocument
-	seen := map[string]*hostConfigDocument{}
-	var visit func(string) (*hostConfigDocument, error)
-	visit = func(path string) (*hostConfigDocument, error) {
-		d, err := readHostConfigDocument(path, len(documents) == 0)
-		if err != nil {
+func (d *hostConfigDocument) index(alias string) int {
+	return slices.IndexFunc(d.hosts, func(h yamlHost) bool { return h.Name == alias })
+}
+
+func yamlChild(n *yaml.Node, key string) *yaml.Node {
+	for i := 0; i < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func setYAML(n *yaml.Node, path string, value any) error {
+	key, rest, nested := strings.Cut(path, ".")
+	old := yamlChild(n, key)
+	if nested {
+		if old == nil {
+			if value == nil {
+				return nil
+			}
+			old = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: key}, old)
+		}
+		if err := setYAML(old, rest, value); err != nil {
+			return err
+		}
+		if len(old.Content) > 0 {
+			return nil
+		}
+		value = nil
+	}
+	if value == nil {
+		for i := 0; i < len(n.Content); i += 2 {
+			if n.Content[i].Value == key {
+				n.Content = slices.Delete(n.Content, i, i+2)
+				break
+			}
+		}
+		return nil
+	}
+	var node yaml.Node
+	if err := node.Encode(value); err != nil {
+		return err
+	}
+	if old != nil {
+		node.HeadComment, node.LineComment, node.FootComment = old.HeadComment, old.LineComment, old.FootComment
+		*old = node
+	} else {
+		n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: key}, &node)
+	}
+	return nil
+}
+
+// Work on a fresh tree for each attempt so a failed edit can be retried.
+func (d *hostConfigDocument) change(edit func(*yaml.Node) error) ([]byte, error) {
+	data := d.original
+	if len(bytes.TrimSpace(data)) == 0 {
+		data = []byte("version: 1\nhosts: []\n")
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	root := doc.Content[0]
+	hosts := yamlChild(root, "hosts")
+	if hosts == nil {
+		if err := setYAML(root, "hosts", []string{}); err != nil {
 			return nil, err
 		}
-		if previous := seen[d.path]; previous != nil {
-			return previous, nil
-		}
-		seen[d.path] = d
-		documents = append(documents, d)
-		for _, inc := range d.includes {
-			for _, path := range inc.directive.GetPaths() {
-				child, err := visit(path)
-				if err != nil {
-					return nil, err
-				}
-				inc.documents = append(inc.documents, child)
-			}
-		}
-		return d, nil
+		hosts = yamlChild(root, "hosts")
 	}
-	if _, err := visit(path); err != nil {
+	hosts.Style = 0
+	if err := edit(hosts); err != nil {
 		return nil, err
 	}
-	return documents, nil
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	content := buf.Bytes()
+	if bytes.Contains(d.original, []byte("\r\n")) {
+		content = bytes.ReplaceAll(content, []byte("\n"), []byte("\r\n"))
+	}
+	return content, nil
 }
 
-// Find the first explicit Host declaration in evaluation order, expanding
-// Includes at their source positions only when their containing block matches.
-func (d *hostConfigDocument) findHostBlock(alias string) (*hostConfigDocument, int) {
-	blockIndex, includeIndex := 0, 0
-	for line := range d.lines {
-		if blockIndex < len(d.blocks) && d.blocks[blockIndex].start == line {
-			block := d.blocks[blockIndex]
-			if slices.Contains(block.aliases, alias) && block.matches(alias) {
-				return d, blockIndex
-			}
-			blockIndex++
-		}
-		if includeIndex < len(d.includes) && d.includes[includeIndex].directive.Pos().Line-1 == line {
-			inc := d.includes[includeIndex]
-			includeIndex++
-			if !inc.host.Matches(alias) {
-				continue
-			}
-			for _, child := range inc.documents {
-				if source, block := child.findHostBlock(alias); source != nil {
-					return source, block
-				}
-			}
-		}
+func (d *hostConfigDocument) save(content []byte, home string) (*tsshConfig, error) {
+	index, err := parseConfig(content)
+	if err != nil {
+		return nil, err
 	}
-	return nil, -1
+	if err = writeConfigFile(d.path, d.original, content); err != nil {
+		return nil, err
+	}
+	return &tsshConfig{configPath: d.configPath, home: home, config: index, original: content}, nil
+}
+
+func setEditorOption(host *yaml.Node, key string, values []string) error {
+	if key == "profile" {
+		if len(values) == 0 {
+			return setYAML(host, key, nil)
+		}
+		return setYAML(host, key, values[0])
+	}
+	for _, binding := range hostBindings {
+		if !strings.EqualFold(binding.key, key) {
+			continue
+		}
+		if len(values) == 0 {
+			return setYAML(host, binding.path, nil)
+		}
+		var value any = values[0]
+		switch binding.kind {
+		case reflect.Bool:
+			value = strings.EqualFold(values[0], "yes")
+		case reflect.Uint16, reflect.Uint32:
+			n, err := strconv.ParseUint(values[0], 10, 32)
+			if err != nil {
+				return fmt.Errorf("%s 需要有效数字", binding.path)
+			}
+			value = n
+		case reflect.Slice:
+			if key == "grouplabels" {
+				values = strings.Fields(values[0])
+			}
+			value = values
+		}
+		return setYAML(host, binding.path, value)
+	}
+	return fmt.Errorf("未知字段 %s", key)
 }
 
 func validateHostAlias(alias string) error {
@@ -268,12 +255,7 @@ func validateHostField(key, value string) error {
 	return nil
 }
 
-func (d *hostConfigDocument) write(content []byte) error {
-	return writeConfigFile(d.path, d.original, content)
-}
-
-// Replace configuration and its display-order metadata atomically, checking for
-// external edits before writing and immediately before replacing the file.
+// Check for external changes before writing and immediately before replacement.
 func writeConfigFile(path string, original, content []byte) error {
 	current, err := os.ReadFile(path)
 	if err != nil && !(os.IsNotExist(err) && original == nil) {

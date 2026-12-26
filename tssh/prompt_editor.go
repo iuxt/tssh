@@ -25,15 +25,15 @@ SOFTWARE.
 package tssh
 
 import (
-	"bytes"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/trzsz/ssh_config"
+	"gopkg.in/yaml.v3"
 )
 
 type hostEditorField struct {
@@ -49,8 +49,9 @@ var hostEditorFields = []hostEditorField{
 	{key: "User", label: "登录用户", group: "基本连接", hint: "例如 root、ubuntu；留空继承配置或使用本地用户"},
 	{key: "Port", label: "SSH 端口", group: "基本连接", hint: "1–65535；默认 22"},
 	{key: "GroupLabels", label: "分组标签", group: "基本连接", hint: "以空格分隔，例如 生产 华东"},
+	{key: "Profile", label: "配置模板", group: "基本连接", hint: "填写 profiles 中的模板名；留空使用全局设置"},
 	{key: "IdentityFile", label: "私钥路径", group: "认证", hint: "例如 ~/.ssh/id_ed25519；Ctrl+N 添加多把私钥", multi: true},
-	{key: "Password", label: "登录密码", group: "认证", hint: "输入替换已存密码；Ctrl+U 清除此 Host 的密码；保存为 encPassword", secret: true},
+	{key: "Password", label: "登录密码", group: "认证", hint: "保存为 enc_password；Ctrl+U 清除本机覆盖，恢复继承", secret: true},
 	{key: "PasswordCommand", label: "密码命令", group: "认证", hint: "连接时执行的外部密码命令；编辑时不会执行", secret: true},
 	{key: "IdentitiesOnly", label: "仅指定密钥", group: "认证", hint: "yes / no；留空继承或使用默认值", choices: []string{"yes", "no"}},
 	{key: "PreferredAuthentications", label: "认证顺序", group: "认证", hint: "例如 publickey,keyboard-interactive,password"},
@@ -79,8 +80,8 @@ var hostEditorFields = []hostEditorField{
 	{key: "DragFileUploadCommand", label: "拖拽上传命令", group: "扩展功能", hint: "trz / rz；默认 rz；trz 需开启 trzsz 传输，rz 需开启 Zmodem 传输", choices: []string{"trz", "rz"}},
 	{key: "EnableOSC52", label: "远程剪贴板", group: "扩展功能", hint: "yes / no；默认 no", choices: []string{"yes", "no"}},
 	{key: "EnableSessionLog", label: "保存终端日志", group: "扩展功能", hint: "yes / no；默认 no；保存到 ~/.tssh/log/别名-日期.log", choices: []string{"yes", "no"}},
-	{key: "DefaultUploadPath", label: "默认上传目录", group: "扩展功能", hint: "例如 ~/Downloads；含空格路径使用双引号"},
-	{key: "DefaultDownloadPath", label: "默认下载目录", group: "扩展功能", hint: "例如 ~/Downloads；含空格路径使用双引号"},
+	{key: "DefaultUploadPath", label: "默认上传目录", group: "扩展功能", hint: "例如 ~/Downloads；含空格路径直接填写"},
+	{key: "DefaultDownloadPath", label: "默认下载目录", group: "扩展功能", hint: "例如 ~/Downloads；含空格路径直接填写"},
 }
 
 type hostConfigEditor struct {
@@ -104,26 +105,37 @@ func (p *sshPrompt) openEditor(create bool) {
 		p.notice = "请先选择要编辑的主机"
 		return
 	}
-	documents, err := hostConfigDocuments(p.config.configPath)
+	doc, err := p.config.document()
 	if err != nil {
 		p.notice = "打开配置失败：" + err.Error()
 		return
 	}
-	e := &hostConfigEditor{document: documents[0], block: -1, values: make([]string, len(hostEditorFields))}
+	e := &hostConfigEditor{document: doc, block: -1, values: make([]string, len(hostEditorFields))}
 	if !create {
 		e.alias = p.currentHost().Alias
-		e.document, e.block = documents[0].findHostBlock(e.alias)
+		e.block = doc.index(e.alias)
 		if e.block < 0 {
-			p.notice = "没有找到该别名的 Host 配置块；请使用 n 新增独立配置"
+			p.notice = "主机不存在"
+			return
+		}
+		raw := doc.hosts[e.block]
+		values := configValues{}
+		if err := values.apply(raw, "配置"); err != nil {
+			p.notice = err.Error()
 			return
 		}
 		e.values[0] = e.alias
-		block := e.document.blocks[e.block]
 		for i, field := range hostEditorFields[1:] {
-			if field.key == "Password" {
+			switch field.key {
+			case "Password":
 				continue
+			case "Profile":
+				e.values[i+1] = raw.Profile
+			case "GroupLabels":
+				e.values[i+1] = strings.Join(raw.GroupLabels, " ")
+			default:
+				e.values[i+1] = strings.Join(values[strings.ToLower(field.key)].values, "\n")
 			}
-			e.values[i+1] = strings.Join(block.values[strings.ToLower(field.key)], "\n")
 		}
 	}
 	e.initial = append([]string(nil), e.values...)
@@ -213,14 +225,15 @@ func (p *sshPrompt) cycleEditorChoice() bool {
 	}
 	value := strings.TrimSpace(e.values[e.focus])
 	if value == "" {
-		// Use the same effective value shown in connection details, including
-		// inherited settings, extension precedence and runtime defaults.
-		alias := strings.TrimSpace(e.values[0])
-		for _, entry := range getPromptConfigEntries(&sshHost{Alias: alias}, p.config) {
-			if strings.EqualFold(entry.key, field.key) {
-				value = entry.value
-				break
-			}
+		// Use the pending profile, including for a newly created or renamed host.
+		profile, _ := e.value("Profile")
+		inherited := p.config.config.profiles[strings.TrimSpace(profile)]
+		value = inherited.first(field.key)
+		if value == "" {
+			value = configDefaults[strings.ToLower(field.key)]
+		}
+		if value == "" {
+			value = promptRuntimeDefaults(e.values[0])[field.key]
 		}
 	}
 	index := slices.IndexFunc(field.choices, func(choice string) bool { return strings.EqualFold(choice, value) })
@@ -361,90 +374,65 @@ func (e *hostConfigEditor) content() ([]byte, error) {
 			}
 		}
 	}
-	// Only reject proxy conflicts introduced by the form; existing configurations
-	// can intentionally contain both directives and are preserved on unrelated edits.
-	jump, initialJump := e.value("ProxyJump")
-	command, initialCommand := e.value("ProxyCommand")
-	if (jump != initialJump || command != initialCommand) &&
-		strings.TrimSpace(jump) != "" && strings.TrimSpace(command) != "" {
-		return nil, fmt.Errorf("ProxyJump 与 ProxyCommand 请只填写一项")
-	}
 	if e.block >= 0 && len(changed) == 0 && alias == e.alias {
 		return e.document.original, nil
 	}
-	var block []string
-	if e.block >= 0 {
-		source := e.document.blocks[e.block]
-		block = append([]string(nil), e.document.lines[source.start:source.end]...)
-	} else {
-		block = []string{"Host " + alias}
+	if alias != e.alias && e.document.index(alias) >= 0 {
+		return nil, fmt.Errorf("别名已存在，请使用其他名称")
 	}
-	header := block[0]
-	if alias != e.alias || e.block < 0 || len(e.document.blocks[e.block].aliases) > 1 {
-		header = "Host " + alias
-		if _, comment, ok := strings.Cut(block[0], "#"); ok {
-			header += " #" + comment
-		}
-	}
-	updated := []string{header}
-	for _, field := range hostEditorFields[1:] {
-		lower := strings.ToLower(field.key)
-		if field.key == "Password" {
-			for _, value := range changed["encpassword"] {
-				updated = append(updated, "    encPassword "+value)
-			}
+	return e.document.change(func(hosts *yaml.Node) error {
+		var host *yaml.Node
+		if e.block < 0 {
+			host = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			hosts.Content = append(hosts.Content, host)
 		} else {
-			for _, value := range changed[lower] {
-				updated = append(updated, "    "+field.key+" "+value)
-			}
+			host = hosts.Content[e.block]
 		}
-	}
-	for index, line := range block[1:] {
-		key, _ := configLineParts(line)
-		if _, ok := changed[key]; !ok {
-			updated = append(updated, line)
-		} else if e.block >= 0 {
-			if comment := e.document.comments[e.document.blocks[e.block].start+index+1]; comment != "" {
-				updated = append(updated, "    #"+comment)
-			}
+		if err := setYAML(host, "name", alias); err != nil {
+			return err
 		}
-	}
-	var lines []string
-	if e.block < 0 {
-		lines = append(updated, "", "Host *")
-		lines = append(lines, e.document.lines...)
-	} else {
-		source := e.document.blocks[e.block]
-		lines = append(lines, e.document.lines[:source.start]...)
-		lines = append(lines, updated...)
-		if len(source.aliases) > 1 {
-			// Give the selected alias its own copy; other aliases retain the original.
-			remaining := []string{}
-			for _, old := range source.aliases {
-				if old != e.alias {
-					remaining = append(remaining, old)
+		var forwards []yamlForward
+		editForwards := false
+		for _, field := range hostEditorFields {
+			if field.forward == 0 {
+				continue
+			}
+			key := strings.ToLower(field.key)
+			if _, ok := changed[key]; ok {
+				editForwards = true
+			}
+			text, _ := e.value(field.key)
+			for _, line := range forwardEditorLines(text) {
+				parts := strings.Fields(line)
+				if len(parts) < 1 || len(parts) > 2 {
+					return fmt.Errorf("转发规则格式错误")
 				}
-			}
-			// A remaining wildcard can still match the edited (or renamed)
-			// alias, duplicating multi-value options and restoring cleared fields.
-			if (hostConfigBlock{aliases: remaining}).matches(alias) {
-				remaining = append(remaining, "!"+alias)
-			}
-			if len(remaining) > 0 {
-				lines = append(lines, "Host "+strings.Join(remaining, " "))
-				lines = append(lines, e.document.lines[source.start+1:source.end]...)
+				f := yamlForward{Type: strings.TrimSuffix(key, "forward"), Listen: parts[0]}
+				if len(parts) == 2 {
+					f.Target = parts[1]
+				}
+				forwards = append(forwards, f)
 			}
 		}
-		lines = append(lines, e.document.lines[source.end:]...)
-	}
-	content := []byte(strings.Join(lines, e.document.newline))
-	if len(content) > 0 && !bytes.HasSuffix(content, []byte(e.document.newline)) {
-		content = append(content, e.document.newline...)
-	}
-	if _, err := ssh_config.Decode(bytes.NewReader(content)); err != nil {
-		return nil, fmt.Errorf("配置格式不正确：%w", err)
-	}
-	return content, nil
+		if editForwards {
+			var value any
+			if len(forwards) > 0 {
+				value = forwards
+			}
+			if err := setYAML(host, "forwards", value); err != nil {
+				return err
+			}
+		}
+		for _, key := range slices.Sorted(maps.Keys(changed)) {
+			if strings.HasSuffix(key, "forward") {
+				continue
+			}
+			if err := setEditorOption(host, key, changed[key]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (p *sshPrompt) saveEditor() {
@@ -455,30 +443,12 @@ func (p *sshPrompt) saveEditor() {
 		return
 	}
 	alias := strings.TrimSpace(e.values[0])
-	documents, err := hostConfigDocuments(p.config.configPath)
+	refreshed, err := e.document.save(content, p.config.home)
 	if err != nil {
-		e.err = err.Error()
-		return
-	}
-	if alias != e.alias {
-		for _, d := range documents {
-			for _, block := range d.blocks {
-				if slices.Contains(block.aliases, alias) {
-					e.err = "别名已存在，请使用其他名称"
-					return
-				}
-			}
-		}
-	}
-	if err := e.document.write(content); err != nil {
 		e.err = "保存失败：" + err.Error()
 		return
 	}
-	refreshed := &tsshConfig{home: p.config.home, configPath: p.config.configPath, exConfigPath: p.config.exConfigPath}
-	// Connection helpers read the global configuration, so reload it along with
-	// the prompt's host list and detail cache after a successful write.
-	userConfig = refreshed
-	p.config = refreshed
+	userConfig, p.config = refreshed, refreshed
 	p.hosts = getAllHosts()
 	p.detailCache = nil
 	p.clearSearch()
@@ -512,8 +482,8 @@ func (e *hostConfigEditor) displayValue(index, width int) string {
 			value = "（留空使用别名）"
 		}
 		if field.key == "Password" && !e.passwordChanged && e.block >= 0 {
-			block := e.document.blocks[e.block]
-			if len(block.values["password"]) > 0 || len(block.values["encpassword"]) > 0 {
+			credentials := e.document.hosts[e.block].Options.Credentials
+			if credentials.Password != nil || credentials.EncPassword != nil {
 				value = "（已设置，输入替换）"
 			}
 		}

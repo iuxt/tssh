@@ -39,7 +39,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/trzsz/ssh_config"
 )
 
 func TestSessionLogPlainTextAndChunkBoundaries(t *testing.T) {
@@ -153,25 +152,22 @@ func TestSetupSessionLoggingConfiguration(t *testing.T) {
 		onExitFuncs = previousExitFuncs
 	})
 	for _, tc := range []struct {
-		name, main, extra, option string
-		enabled                   bool
+		name, main, option string
+		enabled            bool
 	}{
 		{name: "default"},
-		{name: "host", main: "Host target\n EnableSessionLog yes", enabled: true},
-		{name: "inherited", main: "Host *\n EnableSessionLog yes", enabled: true},
-		{name: "extension", main: "EnableSessionLog no", extra: "EnableSessionLog yes", enabled: true},
-		{name: "extension-disable", main: "EnableSessionLog yes", extra: "EnableSessionLog no"},
+		{name: "host", main: "hosts: [{name: target, session: {log: true}}]", enabled: true},
+		{name: "inherited", main: "defaults: {session: {log: true}}", enabled: true},
+		{name: "override", main: "defaults: {session: {log: true}}\nhosts: [{name: target, session: {log: false}}]"},
 		{name: "cli", option: "yes", enabled: true},
-		{name: "cli-disable", main: "EnableSessionLog yes", extra: "EnableSessionLog yes", option: "no"},
+		{name: "cli-disable", main: "defaults: {session: {log: true}}", option: "no"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			userHomeDir = t.TempDir()
 			onExitFuncs = nil
-			main, err := ssh_config.Decode(strings.NewReader(tc.main))
+			main, err := parseConfig([]byte("version: 1\n"+tc.main))
 			require.NoError(t, err)
-			extra, err := ssh_config.Decode(strings.NewReader(tc.extra))
-			require.NoError(t, err)
-			userConfig = &tsshConfig{config: main, exConfig: extra}
+			userConfig = &tsshConfig{config: main}
 			args := &sshArgs{Destination: "target"}
 			if tc.option != "" {
 				args.Option.options = map[string][]string{"enablesessionlog": {tc.option}}

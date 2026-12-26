@@ -38,11 +38,18 @@ func captureLoginLogs(t *testing.T, run func()) string {
 
 func TestCredentialDetailsAndLogs(t *testing.T) {
 	const marker = "SECRET_MARKER"
-	config := "Host a\n HostName visible.example\n"
-	keys := []string{"OtpCommand1", "OTPCommand2Command", "Otp636f64653a20", "636f64653a20Command", "TotpSecret1", "QuestionAnswer1", "PasswordCommand", "ExpectSendText1", "CtrlExpectCaseSendText1"}
-	for _, key := range keys {
-		config += " " + key + " " + marker + "\n"
-	}
+	config := `version: 1
+hosts:
+  - name: a
+    host: visible.example
+    password_command: SECRET_MARKER
+    answers:
+      - {answer: SECRET_MARKER, totp: SECRET_MARKER, otp: SECRET_MARKER}
+      - {question: "code: ", command: SECRET_MARKER, otp: SECRET_MARKER}
+    expect: [{pattern: prompt, send: SECRET_MARKER}]
+    ctrl_expect: [{pattern: prompt, cases: ["yes SECRET_MARKER"]}]
+`
+	keys := []string{"OtpCommand1", "Otp636f64653a20", "636f64653a20Command", "TotpSecret1", "QuestionAnswer1", "PasswordCommand", "ExpectSendText1", "CtrlExpectCaseSendText1"}
 	p, _ := editorTestPrompt(t, config)
 	p.width = 240
 	for _, all := range []bool{false, true} {
@@ -75,7 +82,7 @@ func TestCredentialDetailsAndLogs(t *testing.T) {
 }
 
 func TestCompressionSupportIsExplicit(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host a\n Compression yes\n ProxyJump a\n PreferredAuthentications password\n UserKnownHostsFile none\n GlobalKnownHostsFile none\n")
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: a, compression: true, proxy_jump: a, preferred_authentications: password, user_known_hosts_files: [none], global_known_hosts_files: [none]}\n")
 	p.width = 240
 	require.Contains(t, strings.Join(p.detailLines(), "\n"), "仅 OpenSSH 主连接")
 	output := captureLoginLogs(t, func() {

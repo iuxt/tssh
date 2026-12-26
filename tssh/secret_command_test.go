@@ -29,7 +29,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/trzsz/ssh_config"
 )
 
 func TestExecSecretCommand(t *testing.T) {
@@ -74,37 +73,14 @@ func TestGetSecretConfigWithCommand(t *testing.T) {
 	defer func() { enableWarningLogging, userConfig = oriEnableWarning, oriUserConfig }()
 
 	var err error
-	userConfig.exConfig, err = ssh_config.DecodeBytes([]byte(`
-Host cmdhost
-    HostName 10.0.0.1
-    User testuser
-    PasswordCommand echo my-secret-password
-
-Host enchost
-    HostName 10.0.0.2
-    User testuser
-
-Host synology
-    HostName 192.168.1.11
-    User iuxt
-    Port 22
-    Password 123456
-
-Host encryptedhost
-    HostName 10.0.0.3
-    User testuser
-    encPassword 50431eb14e84bac5ca60885455034e6869e1235ea71d32a5cf067804ffc5039cc6aae926eb784a492c9ddef92ab8e68a638fe32dd7cf
-
-Host invalidencryptedhost
-    HostName 10.0.0.5
-    User testuser
-    encPassword not-valid-encrypted-secret
-    Password fallback-secret
-
-Host tokenhost
-    HostName 10.0.0.4
-    User testuser
-    PasswordCommand echo password-for-%n
+	userConfig.config, err = parseConfig([]byte(`version: 1
+hosts:
+  - {name: cmdhost, password_command: echo my-secret-password}
+  - {name: enchost}
+  - {name: synology, password: "123456"}
+  - {name: encryptedhost, enc_password: "50431eb14e84bac5ca60885455034e6869e1235ea71d32a5cf067804ffc5039cc6aae926eb784a492c9ddef92ab8e68a638fe32dd7cf"}
+  - {name: invalidencryptedhost, enc_password: not-valid-encrypted-secret, password: fallback-secret}
+  - {name: tokenhost, password_command: echo password-for-%n}
 `))
 	require.NoError(t, err)
 
@@ -120,7 +96,7 @@ Host tokenhost
 	// host without any password config should return empty
 	assert.Equal("", getSecretConfig(param("enchost"), "Password"))
 
-	// Password is configured directly with the standard "Key Value" syntax.
+	// Password is configured directly with the YAML string syntax.
 	assert.Equal("123456", getSecretConfig(param("synology"), "Password"))
 
 	// encPassword safely carries passwords containing configuration metacharacters.

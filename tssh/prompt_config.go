@@ -25,13 +25,12 @@ SOFTWARE.
 package tssh
 
 import (
-	"encoding/hex"
+	"maps"
 	"os/user"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/trzsz/ssh_config"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -39,8 +38,7 @@ type promptConfigEntry struct {
 	key, value, source string
 }
 
-// Values left empty by the parser can have defaults in the connection code.
-// Keep those fallbacks here separate from the parser's OpenSSH defaults.
+// Describe defaults computed at connection time without running commands.
 func promptRuntimeDefaults(alias string) map[string]string {
 	username := "当前本地用户"
 	if current, err := user.Current(); err == nil {
@@ -81,94 +79,23 @@ func promptRuntimeDefaults(alias string) map[string]string {
 	}
 }
 
-// These directives use the extension file as well as the main configuration.
-func promptExtendedKey(key string) bool {
-	switch strings.ToLower(key) {
-	case "grouplabels", "localforward", "remoteforward", "dynamicforward",
-		"enabletrzsz", "enablezmodem", "enableosc52", "enablewaypipe", "enabledragfile", "dragfileuploadcommand",
-		"setterminaltitle", "consoleescapetime", "enablesessionlog",
-		"enableterminalkeepalive", "terminalkeepaliveinterval", "terminalkeepalivechars",
-		"dnssrvname", "defaultuploadpath", "defaultdownloadpath", "progresscolorpair",
-		"waypipeclientpath", "waypipeserverpath", "waypipeclientoption", "waypipeserveroption":
-		return true
-	}
-	lower := strings.ToLower(key)
-	return strings.HasPrefix(lower, "expect") || strings.HasPrefix(lower, "ctrlexpect") || promptSecretKey(key)
-}
-
 func promptSecretKey(key string) bool {
 	key = strings.ToLower(key)
-	if strings.HasPrefix(key, "otpcommand") || strings.HasPrefix(key, "enc") || strings.HasPrefix(key, "questionanswer") || strings.HasPrefix(key, "totpsecret") ||
-		strings.Contains(key, "passphrase") || key == "password" || key == "passwordcommand" {
-		return true
-	}
-	if strings.Contains(key, "expectsend") || strings.Contains(key, "expectcasesend") {
-		return true
-	}
-	// Answers can also use a hex-encoded question as their configuration key.
-	for _, prefix := range []string{"", "totp", "otp"} {
-		candidate := strings.TrimSuffix(strings.TrimPrefix(key, prefix), "command")
-		if len(candidate) > 0 {
-			if _, err := hex.DecodeString(candidate); err == nil {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func promptMultiKey(key string) bool {
-	switch strings.ToLower(key) {
-	case "identityfile", "certificatefile", "sendenv", "localforward", "remoteforward", "dynamicforward", "grouplabels":
-		return true
-	}
-	return strings.Contains(strings.ToLower(key), "expectcasesendtext")
-}
-
-func collectPromptConfigKeys(config *ssh_config.Config, alias string, keys map[string]string) {
-	if config == nil {
-		return
-	}
-	for _, host := range config.Hosts {
-		if !host.Matches(alias) {
-			continue
-		}
-		for _, node := range host.Nodes {
-			switch node := node.(type) {
-			case *ssh_config.KV:
-				keys[strings.ToLower(node.Key)] = node.Key
-			case *ssh_config.Include:
-				for _, included := range node.GetFiles() {
-					collectPromptConfigKeys(included, alias, keys)
-				}
-			}
-		}
-	}
-}
-
-func promptConfiguredValues(config *ssh_config.Config, alias, key string) []string {
-	if config == nil {
-		return nil
-	}
-	if promptMultiKey(key) {
-		values, _ := config.GetAll(alias, key)
-		return values
-	}
-	value, _ := config.Get(alias, key)
-	if value == "" {
-		return nil
-	}
-	return []string{value}
+	return strings.HasPrefix(key, "enc") || strings.Contains(key, "passphrase") || key == "password" || key == "passwordcommand" ||
+		strings.Contains(key, "expectsend") || strings.Contains(key, "expectcasesend") || isAnswerKey(key)
 }
 
 func getPromptConfigEntries(host *sshHost, config *tsshConfig) []promptConfigEntry {
 	if host == nil {
 		return nil
 	}
-	defaults := ssh_config.Defaults()
+	defaults := maps.Clone(configDefaults)
 	keys := make(map[string]string, len(defaults))
 	for key := range defaults {
 		keys[key] = key
+	}
+	for _, b := range hostBindings {
+		keys[strings.ToLower(b.key)] = b.key
 	}
 	for key, value := range promptRuntimeDefaults(host.Alias) {
 		lower := strings.ToLower(key)
@@ -180,11 +107,12 @@ func getPromptConfigEntries(host *sshHost, config *tsshConfig) []promptConfigEnt
 	for key := range basic {
 		keys[strings.ToLower(key)] = key
 	}
+	var effective configValues
 	if config != nil {
-		config.doLoadConfig()
-		config.doLoadExConfig()
-		collectPromptConfigKeys(config.config, host.Alias, keys)
-		collectPromptConfigKeys(config.exConfig, host.Alias, keys)
+		effective = config.values(host.Alias)
+		for lower, field := range effective {
+			keys[lower] = field.key
+		}
 	}
 	order := []string{"hostname", "user", "port", "grouplabels", "identityfile", "proxycommand", "proxyjump", "remotecommand"}
 	var rest []string
@@ -200,24 +128,9 @@ func getPromptConfigEntries(host *sshHost, config *tsshConfig) []promptConfigEnt
 		key := keys[lower]
 		var values []string
 		source := "默认"
-		if config != nil {
-			values = promptConfiguredValues(config.config, host.Alias, key)
-			if len(values) > 0 {
-				source = "配置"
-			}
-			_, known := defaults[lower]
-			if promptExtendedKey(key) || !known {
-				extra := promptConfiguredValues(config.exConfig, host.Alias, key)
-				if len(extra) > 0 {
-					if promptMultiKey(key) {
-						values = append(extra, values...)
-					} else {
-						values = extra
-					}
-					source = "扩展配置"
-				}
-			}
-		} else {
+		if field, ok := effective[lower]; ok {
+			values, source = field.values, field.source
+		} else if config == nil {
 			for basicKey, value := range basic {
 				if strings.EqualFold(basicKey, key) && value != "" {
 					values = []string{value}
@@ -225,10 +138,13 @@ func getPromptConfigEntries(host *sshHost, config *tsshConfig) []promptConfigEnt
 				}
 			}
 		}
-		if len(values) == 0 {
+		if len(values) == 0 && source == "默认" {
 			values = []string{defaults[lower]}
 		}
 		value := strings.Join(values, "\n")
+		if lower == "grouplabels" {
+			value = strings.Join(values, " ")
+		}
 		if value == "" {
 			value = "未设置"
 		} else if promptSecretKey(key) {

@@ -29,7 +29,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/trzsz/ssh_config"
 )
 
 func TestParseDestination(t *testing.T) {
@@ -74,7 +73,7 @@ func TestParseDestination(t *testing.T) {
 func TestProxyNoneInConfig(t *testing.T) {
 	previous := userConfig
 	defer func() { userConfig = previous }()
-	config, err := ssh_config.DecodeBytes([]byte("Host jump-none\n  ProxyJump none\nHost command-none\n  ProxyCommand none\n"))
+	config, err := parseConfig([]byte("version: 1\nhosts: [{name: jump-none, proxy_jump: none}, {name: command-none, proxy_command: none}]"))
 	require.NoError(t, err)
 	userConfig = &tsshConfig{config: config}
 
@@ -92,7 +91,7 @@ func TestProxyNoneInConfig(t *testing.T) {
 func TestConnectionOptionOverrides(t *testing.T) {
 	previous, previousTerminal := userConfig, isTerminal
 	defer func() { userConfig, isTerminal = previous, previousTerminal }()
-	config, err := ssh_config.DecodeBytes([]byte("Host host\n HostName config-host\n User config-user\n Port 2200\n RequestTTY no\n"))
+	config, err := parseConfig([]byte("version: 1\nhosts: [{name: host, host: config-host, user: config-user, port: 2200, request_tty: no}]"))
 	require.NoError(t, err)
 	userConfig = &tsshConfig{config: config}
 	isTerminal = false

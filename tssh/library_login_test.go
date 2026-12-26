@@ -32,18 +32,21 @@ func testLoginArgs(t *testing.T, addr string) *SshArgs {
 	host, port, err := net.SplitHostPort(addr)
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "config")
-	config := fmt.Sprintf(`Host target
- HostName %s
- Port %s
- User test
- Password dummy
- PreferredAuthentications password
- StrictHostKeyChecking accept-new
- UserKnownHostsFile "%s"
- GlobalKnownHostsFile none
- ServerAliveInterval 1
- ServerAliveCountMax 1
- ConnectTimeout 3
+	config := fmt.Sprintf(`version: 1
+hosts:
+  - name: target
+    host: %s
+    port: %s
+defaults:
+  user: test
+  password: dummy
+  preferred_authentications: password
+  strict_host_key_checking: accept-new
+  user_known_hosts_files: [%q]
+  global_known_hosts_files: [none]
+  server_alive_interval: 1
+  server_alive_count_max: 1
+  connect_timeout: 3
 `, host, port, filepath.ToSlash(path+".hosts"))
 	require.NoError(t, os.WriteFile(path, []byte(config), 0600))
 	return &SshArgs{Destination: "target", ConfigFile: path}
@@ -160,7 +163,7 @@ func TestPreferredAuthenticationsOnWire(t *testing.T) {
 			require.Equal(t, tc.first, <-used)
 		})
 	}
-	editorTestPrompt(t, "Host a\n PreferredAuthentications password,keyboard-interactive,keyboard-interactive\n PasswordAuthentication no\n")
+	editorTestPrompt(t, "version: 1\nhosts:\n  - {name: a, preferred_authentications: \"password,keyboard-interactive,keyboard-interactive\", password_authentication: false}\n")
 	param := &sshParam{args: &sshArgs{Destination: "a"}}
 	require.Len(t, getAuthMethods(param), 1)
 	require.NoError(t, param.args.Option.UnmarshalText([]byte("PreferredAuthentications=password")))
@@ -176,7 +179,7 @@ func TestLibraryProxyJumpChain(t *testing.T) {
 	data, err := os.ReadFile(args.ConfigFile)
 	require.NoError(t, err)
 	// Both jumps share a host but have distinct ports.
-	data = bytes.Replace(data, []byte(" User test"), []byte(" ProxyJump "+first+","+second+"\nHost *\n User test"), 1)
+	data = bytes.Replace(data, []byte("defaults:"), []byte("    proxy_jump: "+first+","+second+"\ndefaults:"), 1)
 	require.NoError(t, os.WriteFile(args.ConfigFile, data, 0600))
 	client, err := SshLogin(args)
 	require.NoError(t, err)

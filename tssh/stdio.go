@@ -175,7 +175,7 @@ func wrapStdIO(serverIn io.WriteCloser, serverOut, serverErr io.Reader, escapeCh
 
 func getEscapeConfig(args *sshArgs) (byte, time.Duration) {
 	consoleEscapeTime := time.Second
-	if t := getExOptionConfig(args, "ConsoleEscapeTime"); t != "" {
+	if t := getOptionConfig(args, "ConsoleEscapeTime"); t != "" {
 		v, err := strconv.ParseUint(t, 10, 32)
 		if err != nil {
 			warning("ConsoleEscapeTime [%s] is invalid: %v", t, err)

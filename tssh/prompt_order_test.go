@@ -2,7 +2,6 @@ package tssh
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
@@ -18,12 +17,12 @@ func promptHostAliases(hosts []*sshHost) []string {
 	return aliases
 }
 
-func TestPromptReorderPersistsWithoutChangingSSHConfig(t *testing.T) {
-	original := "Host one\n User first\nHost two\n User second\nHost three\n"
+func TestPromptReorderPersistsInYAML(t *testing.T) {
+	original := "version: 1\nhosts:\n  - {name: one, user: first}\n  - {name: two, user: second}\n  - {name: three}\n"
 	p, path := editorTestPrompt(t, original)
 	host := p.currentHost()
 	pressPrompt(p, "pgup") // Already first: do not create metadata.
-	_, err := os.Stat(p.config.hostOrderPath())
+	_, err := os.Stat(p.config.configPath + ".order.json")
 	assert.True(t, os.IsNotExist(err))
 	pressPrompt(p, "pgdown")
 	assert.Equal(t, []string{"two", "one", "three"}, promptHostAliases(p.visible))
@@ -40,7 +39,7 @@ func TestPromptReorderPersistsWithoutChangingSSHConfig(t *testing.T) {
 	assert.Equal(t, want, promptHostAliases(p.hosts))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, original, string(data))
+	assert.NotEqual(t, original, string(data))
 	userConfig = &tsshConfig{configPath: path}
 	assert.Equal(t, want, promptHostAliases(getAllHosts()))
 	assert.Equal(t, "first", getConfig("one", "User"))
@@ -61,7 +60,7 @@ func TestPromptReorderPersistsWithoutChangingSSHConfig(t *testing.T) {
 }
 
 func TestPromptReorderWithLockedFilter(t *testing.T) {
-	p, path := editorTestPrompt(t, "Host prod-one\nHost hidden\nHost prod-two\nHost tail\n")
+	p, path := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: prod-one}\n  - {name: hidden}\n  - {name: prod-two}\n  - {name: tail}\n")
 	pressPrompt(p, "/")
 	pressPrompt(p, "prod")
 	pressPrompt(p, "enter")
@@ -75,29 +74,8 @@ func TestPromptReorderWithLockedFilter(t *testing.T) {
 	assert.Equal(t, promptHostAliases(p.hosts), promptHostAliases(getAllHosts()))
 }
 
-func TestPromptReorderAcrossIncludeFiles(t *testing.T) {
-	p, path := editorTestPrompt(t, "")
-	included := filepath.Join(filepath.Dir(path), "included")
-	mainText := "Include \"" + filepath.ToSlash(included) + "\"\nHost main\n User primary\n"
-	includeText := "Host included\n User secondary\n"
-	require.NoError(t, os.WriteFile(path, []byte(mainText), 0600))
-	require.NoError(t, os.WriteFile(included, []byte(includeText), 0600))
-	userConfig = &tsshConfig{configPath: path}
-	p.config, p.hosts = userConfig, getAllHosts()
-	p.filterHosts()
-	assert.Equal(t, []string{"included", "main"}, promptHostAliases(p.hosts))
-	pressPrompt(p, "pgdown")
-	userConfig = &tsshConfig{configPath: path}
-	assert.Equal(t, []string{"main", "included"}, promptHostAliases(getAllHosts()))
-	for file, want := range map[string]string{path: mainText, included: includeText} {
-		data, err := os.ReadFile(file)
-		require.NoError(t, err)
-		assert.Equal(t, want, string(data))
-	}
-}
-
 func TestPromptPageKeysKeepNavigationInOtherPanels(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host one\nHost two\nHost three\n")
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: one}\n  - {name: two}\n  - {name: three}\n")
 	want := promptHostAliases(p.hosts)
 	pressPrompt(p, "/")
 	pressPrompt(p, "pgdown")
@@ -118,29 +96,18 @@ func TestPromptPageKeysKeepNavigationInOtherPanels(t *testing.T) {
 	pressPrompt(p, "pgup")
 	assert.Zero(t, p.detailOffset)
 	assert.Equal(t, want, promptHostAliases(p.hosts))
-	_, err := os.Stat(p.config.hostOrderPath())
+	_, err := os.Stat(p.config.configPath + ".order.json")
 	assert.True(t, os.IsNotExist(err))
 }
 
 func TestPromptReorderSaveFailureKeepsList(t *testing.T) {
-	p, _ := editorTestPrompt(t, "Host one\nHost two\n")
-	require.NoError(t, os.Mkdir(p.config.hostOrderPath(), 0700))
+	p, _ := editorTestPrompt(t, "version: 1\nhosts:\n  - {name: one}\n  - {name: two}\n")
+	require.NoError(t, os.WriteFile(p.config.configPath, []byte("external edit"), 0600))
 	pressPrompt(p, "pgdown")
 	assert.Contains(t, p.notice, "保存主机顺序失败")
 	assert.Equal(t, []string{"one", "two"}, promptHostAliases(p.hosts))
 	assert.Equal(t, []string{"one", "two"}, promptHostAliases(p.visible))
 	assert.Zero(t, p.cursor)
-}
-
-func TestHostOrderHandlesDuplicatesRemovedAndNewHosts(t *testing.T) {
-	p, path := editorTestPrompt(t, "Host one\n User first\nHost new\nHost two\nHost one\n User second\n")
-	require.NoError(t, os.WriteFile(p.config.hostOrderPath(), []byte(`["one", "missing", "two", "one"]`), 0600))
-	userConfig = &tsshConfig{configPath: path}
-	assert.Equal(t, []string{"one", "two", "new"}, promptHostAliases(getAllHosts()))
-	// Bad metadata must not hide otherwise usable SSH hosts.
-	require.NoError(t, os.WriteFile(p.config.hostOrderPath(), []byte(`invalid`), 0600))
-	userConfig = &tsshConfig{configPath: path}
-	assert.Equal(t, []string{"one", "new", "two"}, promptHostAliases(getAllHosts()))
 }
 
 func TestPromptReorderEmptyList(t *testing.T) {

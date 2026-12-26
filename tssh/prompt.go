@@ -364,12 +364,6 @@ func promptForDestination(dest string) *sshPrompt {
 		}
 	}
 
-	for _, pattern := range userConfig.wildcardPatterns {
-		if pattern.Regex().MatchString(dest) {
-			return nil
-		}
-	}
-
 	keywords := strings.Fields(strings.ToLower(dest))
 	for _, host := range hosts {
 		if matchHost(host, keywords) {

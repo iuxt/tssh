@@ -49,7 +49,7 @@ type forwardArgs struct {
 type sshArgs struct {
 	VerShort       bool        `arg:"-v,--" help:"show short version number and exit"`
 	VerDetailed    bool        `arg:"-V,--" help:"show detailed version info and exit"`
-	Destination    string      `arg:"positional" help:"alias in ~/.ssh/config, or [user@]hostname[:port]"`
+	Destination    string      `arg:"positional" help:"alias in ~/.tssh/config.yaml, or [user@]hostname[:port]"`
 	Command        string      `arg:"positional" help:"command to execute instead of a login shell"`
 	Argument       []string    `arg:"positional" help:"command arguments separated by spaces"`
 	ForwardAgent   bool        `arg:"-A,--" help:"enable forwarding the ssh agent connection"`
@@ -66,9 +66,9 @@ type sshArgs struct {
 	LoginName      string      `arg:"-l,--" placeholder:"login_name" help:"the user to log in as on the remote machine"`
 	Identity       multiStr    `arg:"-i,--" placeholder:"identity_file" help:"identity (private key) for public key auth"`
 	CipherSpec     string      `arg:"-c,--" placeholder:"cipher_spec" help:"cipher specification for encrypting the session"`
-	ConfigFile     string      `arg:"-F,--" placeholder:"configfile" help:"an alternative per-user configuration file"`
+	ConfigFile     string      `arg:"-F,--" placeholder:"configfile" help:"an alternative YAML configuration file"`
 	ProxyJump      string      `arg:"-J,--" placeholder:"destination" help:"jump hosts separated by comma characters"`
-	Option         sshOption   `arg:"-o,--" placeholder:"key=value" help:"options in the format used in ~/.ssh/config\ne.g., tssh -o ProxyCommand=\"ssh proxy nc %h %p\""`
+	Option         sshOption   `arg:"-o,--" placeholder:"key=value" help:"override connection options (key=value)\ne.g., tssh -o ProxyCommand=\"ssh proxy nc %h %p\""`
 	StdioForward   string      `arg:"-W,--" placeholder:"host:port" help:"forward stdin and stdout to host on port"`
 	DynamicForward bindArgs    `arg:"-D,--" placeholder:"[bind_addr:]port" help:"dynamic port forwarding ( socks5 proxy )"`
 	LocalForward   forwardArgs `arg:"-L,--" placeholder:"[bind_addr:]port:host:hostport" help:"local port forwarding"`

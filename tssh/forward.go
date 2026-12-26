@@ -328,7 +328,7 @@ func sshPortForward(sshConn *sshConnection) error {
 			return err
 		}
 	}
-	for _, s := range getAllExOptionConfig(args, "DynamicForward") {
+	for _, s := range getAllOptionConfig(args, "DynamicForward") {
 		b, err := parseBindCfg(s)
 		if err != nil {
 			warning("parse dynamic forwarding failed: %v", err)
@@ -348,7 +348,7 @@ func sshPortForward(sshConn *sshConnection) error {
 			return err
 		}
 	}
-	for _, s := range getAllExOptionConfig(args, "LocalForward") {
+	for _, s := range getAllOptionConfig(args, "LocalForward") {
 		f, err := parseForwardCfg(sshConn.param, s)
 		if err != nil {
 			warning("parse local forwarding failed: %v", err)
@@ -368,7 +368,7 @@ func sshPortForward(sshConn *sshConnection) error {
 			return err
 		}
 	}
-	for _, s := range getAllExOptionConfig(args, "RemoteForward") {
+	for _, s := range getAllOptionConfig(args, "RemoteForward") {
 		f, err := parseForwardCfg(sshConn.param, s)
 		if err != nil {
 			warning("parse remote forwarding failed: %v", err)

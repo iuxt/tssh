@@ -132,7 +132,7 @@ func (s *expectSender) decodeText(text string) []string {
 }
 
 func (s *expectSender) getExpectPsssSleep() (bool, bool) {
-	passSleep := getExOptionConfig(s.expect.param.args, fmt.Sprintf("%sExpectPassSleep", s.expect.pre))
+	passSleep := getOptionConfig(s.expect.param.args, fmt.Sprintf("%sExpectPassSleep", s.expect.pre))
 	switch strings.ToLower(passSleep) {
 	case "each":
 		return true, false
@@ -144,7 +144,7 @@ func (s *expectSender) getExpectPsssSleep() (bool, bool) {
 }
 
 func (s *expectSender) getExpectSleepTime() time.Duration {
-	expectSleepMS := getExOptionConfig(s.expect.param.args, fmt.Sprintf("%sExpectSleepMS", s.expect.pre))
+	expectSleepMS := getOptionConfig(s.expect.param.args, fmt.Sprintf("%sExpectSleepMS", s.expect.pre))
 	if expectSleepMS == "" {
 		return kDefaultExpectSleepMS * time.Millisecond
 	}
@@ -374,15 +374,15 @@ func (e *sshExpect) waitForPattern(pattern string, caseSends *caseSendList) (str
 }
 
 func (e *sshExpect) getExpectSender(idx int, question string) *expectSender {
-	if text := getExOptionConfig(e.param.args, fmt.Sprintf("%sExpectSendText%d", e.pre, idx)); text != "" {
+	if text := getOptionConfig(e.param.args, fmt.Sprintf("%sExpectSendText%d", e.pre, idx)); text != "" {
 		return newTextSender(e, text)
 	}
 
-	if secret := getExOptionConfig(e.param.args, fmt.Sprintf("%sExpectSendTotp%d", e.pre, idx)); secret != "" {
+	if secret := getOptionConfig(e.param.args, fmt.Sprintf("%sExpectSendTotp%d", e.pre, idx)); secret != "" {
 		return newPassSender(e, getTotpCode(secret))
 	}
 
-	if command := getExOptionConfig(e.param.args, fmt.Sprintf("%sExpectSendOtp%d", e.pre, idx)); command != "" {
+	if command := getOptionConfig(e.param.args, fmt.Sprintf("%sExpectSendOtp%d", e.pre, idx)); command != "" {
 		return newPassSender(e, getOtpCommandOutput(command, question))
 	}
 
@@ -391,14 +391,14 @@ func (e *sshExpect) getExpectSender(idx int, question string) *expectSender {
 
 func (e *sshExpect) execInteractions(writer io.Writer, expectCount int) {
 	for idx := 1; idx <= expectCount; idx++ {
-		pattern := getExOptionConfig(e.param.args, fmt.Sprintf("%sExpectPattern%d", e.pre, idx))
+		pattern := getOptionConfig(e.param.args, fmt.Sprintf("%sExpectPattern%d", e.pre, idx))
 		if pattern != "" {
 			debug("expect %d pattern: %s", idx, pattern)
 		} else {
 			warning("expect %d pattern is empty, no output will be matched", idx)
 		}
 		caseSends := &caseSendList{e, writer, nil}
-		for _, cfg := range getAllExOptionConfig(e.param.args, fmt.Sprintf("%sExpectCaseSendText%d", e.pre, idx)) {
+		for _, cfg := range getAllOptionConfig(e.param.args, fmt.Sprintf("%sExpectCaseSendText%d", e.pre, idx)) {
 			if err := caseSends.addCaseSendText(cfg); err != nil {
 				warning("Invalid ExpectCaseSendText%d: %v", idx, err)
 			}
@@ -418,7 +418,7 @@ func (e *sshExpect) execInteractions(writer io.Writer, expectCount int) {
 }
 
 func getExpectCount(args *sshArgs, prefix string) int {
-	expectCount := getExOptionConfig(args, prefix+"ExpectCount")
+	expectCount := getOptionConfig(args, prefix+"ExpectCount")
 	if expectCount == "" {
 		return 0
 	}
@@ -431,7 +431,7 @@ func getExpectCount(args *sshArgs, prefix string) int {
 }
 
 func getExpectTimeout(args *sshArgs, prefix string) int {
-	expectCount := getExOptionConfig(args, prefix+"ExpectTimeout")
+	expectCount := getOptionConfig(args, prefix+"ExpectTimeout")
 	if expectCount == "" {
 		return kDefaultExpectTimeout
 	}

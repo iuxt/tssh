@@ -149,7 +149,7 @@ func (r *sessionLogReader) Read(p []byte) (int, error) {
 // Only remote output is captured; stdin is never recorded separately.
 func setupSessionLogging(sshConn *sshConnection) func() {
 	args := sshConn.param.args
-	if !isConfigYes(getExOptionConfig(args, "EnableSessionLog")) {
+	if !isConfigYes(getOptionConfig(args, "EnableSessionLog")) {
 		return func() {}
 	}
 	log, err := newSessionLog(userHomeDir, args.Destination, time.Now())
