@@ -272,31 +272,7 @@ func localForwardTCP(sshConn *sshConnection, f *forwardCfg, gateway bool, timeou
 		return fmt.Errorf("%s could not listen locally", name)
 	}
 	for _, listener := range listeners {
-		go func(listener net.Listener) {
-			defer func() { _ = listener.Close() }()
-			for {
-				local, err := listener.Accept()
-				if err != nil {
-					if isClosedError(err) {
-						debug("local forwarding [%v] closed: %v", f, err)
-						break
-					}
-					warning("local forwarding [%v] accept failed: %v", f, err)
-					break
-				}
-				remote, err := sshConn.client.DialTimeout(remoteNet, remoteAddr, timeout)
-				if err != nil {
-					if reason := forwardDeniedReason(err, remoteNet); reason != "" {
-						warning("The local forwarding [%v] was denied. %s", f, reason)
-					} else {
-						warning("local forwarding [%v] dial [%s] [%s] failed: %v", f, remoteNet, remoteAddr, err)
-					}
-					_ = local.Close()
-					continue
-				}
-				go tcpForward(local, remote)
-			}
-		}(listener)
+		go serveForwardListener(listener, name, remoteNet, remoteAddr, timeout, sshConn.client.DialTimeout)
 	}
 	return nil
 }
@@ -311,64 +287,77 @@ func remoteForwardTCP(sshConn *sshConnection, f *forwardCfg, gateway bool, timeo
 		localAddr = joinHostPort(f.destHost, strconv.Itoa(f.destPort))
 	}
 
+	name := fmt.Sprintf("remote forwarding [%v]", f)
 	listeners := listenOnRemoteTCP(gateway, sshConn.client, f)
 	if len(listeners) == 0 {
-		return fmt.Errorf("remote forwarding [%v] could not listen remotely", f)
+		return fmt.Errorf("%s could not listen remotely", name)
 	}
 	for _, listener := range listeners {
-		go func(listener net.Listener) {
-			defer func() { _ = listener.Close() }()
-			for {
-				remote, err := listener.Accept()
-				if err != nil {
-					if isClosedError(err) {
-						debug("remote forwarding [%v] closed: %v", f, err)
-						break
-					}
-					warning("remote forwarding [%v] accept failed: %v", f, err)
-					break
-				}
-				local, err := net.DialTimeout(localNet, localAddr, timeout)
-				if err != nil {
-					warning("remote forwarding [%v] dial [%s] [%s] failed: %v", f, localNet, localAddr, err)
-					_ = remote.Close()
-					continue
-				}
-				go tcpForward(local, remote)
-			}
-		}(listener)
+		go serveForwardListener(listener, name, localNet, localAddr, timeout, net.DialTimeout)
 	}
 	return nil
 }
 
-func tcpForward(local, remote net.Conn) {
+// Bound outstanding dials per listener. Established streams no longer need a
+// slot, so long-running forwards don't prevent new connections from opening.
+const maxForwardDials = 32
+
+func serveForwardListener(listener net.Listener, name, network, address string, timeout time.Duration,
+	dial func(string, string, time.Duration) (net.Conn, error)) {
+	defer listener.Close()
+	slots := make(chan struct{}, maxForwardDials)
+	for {
+		slots <- struct{}{}
+		incoming, err := listener.Accept()
+		if err != nil {
+			if isClosedError(err) {
+				debug("%s closed: %v", name, err)
+			} else {
+				warning("%s accept failed: %v", name, err)
+			}
+			return
+		}
+		go func() {
+			outgoing, err := dial(network, address, timeout)
+			<-slots
+			if err != nil {
+				_ = incoming.Close()
+				if reason := forwardDeniedReason(err, network); reason != "" {
+					warning("The %s was denied. %s", name, reason)
+				} else {
+					warning("%s dial [%s] [%s] failed: %v", name, network, address, err)
+				}
+				return
+			}
+			tcpForward(incoming, outgoing)
+		}()
+	}
+}
+
+func tcpForward(a, b io.ReadWriteCloser) {
+	closeBoth := sync.OnceFunc(func() {
+		_ = a.Close()
+		_ = b.Close()
+	})
+	copyStream := func(dst, src io.ReadWriteCloser) {
+		if _, err := io.Copy(dst, src); err != nil {
+			// A failed stream cannot carry a reply. Interrupt the other copy
+			// even if the peer stays idle indefinitely.
+			closeBoth()
+			return
+		}
+		// A clean EOF only ends this direction. The peer may still reply.
+		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		if cr, ok := src.(interface{ CloseRead() error }); ok {
+			_ = cr.CloseRead()
+		}
+	}
+
 	var wg sync.WaitGroup
-
-	wg.Go(func() {
-		_, _ = io.Copy(local, remote) // local <- remote
-
-		if cw, ok := local.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
-		}
-
-		if cr, ok := remote.(interface{ CloseRead() error }); ok {
-			_ = cr.CloseRead()
-		}
-	})
-
-	wg.Go(func() {
-		_, _ = io.Copy(remote, local) // remote <- local
-
-		if cw, ok := remote.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
-		}
-
-		if cr, ok := local.(interface{ CloseRead() error }); ok {
-			_ = cr.CloseRead()
-		}
-	})
-
+	wg.Go(func() { copyStream(a, b) })
+	copyStream(b, a)
 	wg.Wait()
-	_ = local.Close()
-	_ = remote.Close()
+	closeBoth()
 }

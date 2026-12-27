@@ -26,6 +26,7 @@ package tssh
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -255,8 +256,34 @@ func validateHostField(key, value string) error {
 	return nil
 }
 
-// Check for external changes before writing and immediately before replacement.
+var errConfigBusy = errors.New("配置文件已被其他程序修改或正在写入，请重新打开后重试")
+
+// Lock a stable sibling, since replacing the configuration changes its inode.
+// Never unlink the lock file: another instance may already have opened it.
+func lockConfigFile(path string) (*os.File, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, "."+filepath.Base(path)+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := tryConfigLock(lock); err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
+// Serialize tssh writers. Check twice for changes by editors that don't take the lock.
 func writeConfigFile(path string, original, content []byte) error {
+	lock, err := lockConfigFile(path)
+	if err != nil {
+		return err
+	}
+	defer releaseConfigLock(lock)
+
 	current, err := os.ReadFile(path)
 	if err != nil && !(os.IsNotExist(err) && original == nil) {
 		return err
@@ -270,9 +297,6 @@ func writeConfigFile(path string, original, content []byte) error {
 			return fmt.Errorf("配置路径不是普通文件")
 		}
 		mode = info.Mode().Perm() & 0600
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
 	}
 	file, err := os.CreateTemp(filepath.Dir(path), ".tssh-config-*")
 	if err != nil {

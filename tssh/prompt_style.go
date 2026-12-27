@@ -250,6 +250,9 @@ func (p *sshPrompt) panelWidths() (int, int) {
 	return left, width - left - promptPanelGap
 }
 
+// Retain nearby host details while bounding memory when browsing large inventories.
+const maxCachedHostDetails = 64
+
 func (p *sshPrompt) detailLines() []string {
 	host := p.currentHost()
 	if p.detailCache == nil {
@@ -257,6 +260,9 @@ func (p *sshPrompt) detailLines() []string {
 	}
 	entries, ok := p.detailCache[host]
 	if !ok {
+		if len(p.detailCache) >= maxCachedHostDetails {
+			clear(p.detailCache)
+		}
 		entries = getPromptConfigEntries(host, p.config)
 		p.detailCache[host] = entries
 	}

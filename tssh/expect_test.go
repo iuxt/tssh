@@ -72,3 +72,94 @@ func TestExpectForwardsUnconsumedOutputOnReadError(t *testing.T) {
 type expectErrorReader struct{ err error }
 
 func (r expectErrorReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestExpectMatchesAcrossUTF8Chunks(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, output string
+		matches         bool
+	}{
+		{"操作完成", "开始操作完成", true},
+		{"操作?成", "操作完毕成", false},
+		{"操作?成", "操作🙂成", true},
+		{`*\x1b[32m*\r\n$ `, "\x1b[32m中文\r\n$ ", true},
+		{`\u4e2d\u6587`, "中文", true},
+		{"A?*B**C", "A\nBC", true},
+		{"ab*bc", "abc", false},
+		{"ab*bc", "ababc", true},
+		{"a.b[0]", "a-b0", false},
+		{"a.b[0]", "a.b[0]", true},
+		{"*", "a", true},
+		{"", "a", false},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			for _, size := range []int{1, 2, 3, 4, 32} {
+				out := make(chan []byte, len(tc.output))
+				for data := []byte(tc.output); len(data) > 0; {
+					n := min(len(data), size)
+					out <- data[:n]
+					data = data[n:]
+				}
+				close(out)
+				e := &sshExpect{ctx: t.Context(), out: out}
+				_, err := e.waitForPattern(tc.pattern, &caseSendList{})
+				if tc.matches {
+					require.NoError(t, err, "size=%d", size)
+				} else {
+					require.ErrorIs(t, err, io.EOF, "size=%d", size)
+				}
+			}
+		})
+	}
+}
+
+func TestExpectCaseAndQuestion(t *testing.T) {
+	out := make(chan []byte, 4)
+	out <- []byte("提")
+	out <- []byte("示")
+	out <- []byte("提示")
+	out <- []byte("\r\nready")
+	close(out)
+	e := &sshExpect{ctx: t.Context(), out: out, captureQuestion: true}
+	var sent bytes.Buffer
+	cases := &caseSendList{expect: e, writer: &sent}
+	require.NoError(t, cases.addCaseSendText("提?　ok\\r"))
+	got, err := e.waitForPattern("*ready", cases)
+	require.NoError(t, err)
+	require.Equal(t, "ok\rok\r", sent.String())
+	require.Equal(t, `\u63d0\u793a\u63d0\u793a\r\nready`, got)
+}
+
+func TestExpectLongGapKeepsBoundedSuffix(t *testing.T) {
+	m, err := newExpectMatcher("start*操作?成")
+	require.NoError(t, err)
+	require.False(t, m.match([]byte("start")))
+	chunk := bytes.Repeat([]byte("x"), 32*1024)
+	for range 128 {
+		require.False(t, m.match(chunk))
+		require.LessOrEqual(t, len(m.tail), 3)
+	}
+	require.False(t, m.match([]byte("操作完")))
+	require.True(t, m.match([]byte("成")))
+	require.False(t, m.match([]byte("操作完成")), "next occurrence needs a new start")
+}
+
+func TestExpectMatchesFinalOutput(t *testing.T) {
+	args := &sshArgs{
+		library: &loginResources{config: &tsshConfig{}},
+		Option: sshOption{options: map[string][]string{
+			"expectcount": {"1"}, "expectpattern1": {"操作?成"},
+			"expectsendtext1": {"done"}, "expecttimeout": {"2"},
+		}},
+	}
+	var sent expectBufferCloser
+	c := &sshConnection{
+		param: &sshParam{args: args}, serverIn: &sent,
+		serverOut: strings.NewReader("操作完成"), serverErr: strings.NewReader(""),
+	}
+	execExpectInteractions(c)
+	_, err := io.Copy(io.Discard, c.serverOut)
+	require.NoError(t, err)
+	_, err = io.Copy(io.Discard, c.serverErr)
+	require.NoError(t, err)
+	require.Equal(t, "done", sent.String())
+}

@@ -34,6 +34,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"gopkg.in/yaml.v3"
 )
 
 type forwardEditorKind int
@@ -60,10 +61,15 @@ var forwardEditorInputs = [...]struct{ label, placeholder string }{
 }
 
 type forwardEditorRule struct {
+	source          int // 1-based index in the original forwards sequence, zero for new rules
 	original        string
 	initial, values [4]string
 	raw             bool
 	text            string
+}
+
+func (field hostEditorField) forwardType() string {
+	return strings.ToLower(strings.TrimSuffix(field.key, "Forward"))
 }
 
 func newForwardEditorRule(kind forwardEditorKind, text string) forwardEditorRule {
@@ -194,9 +200,15 @@ type forwardRulesEditor struct {
 }
 
 func (e *hostConfigEditor) openForwardEditor() {
-	f := &forwardRulesEditor{kind: hostEditorFields[e.focus].forward}
-	for _, line := range forwardEditorLines(e.values[e.focus]) {
-		f.rules = append(f.rules, newForwardEditorRule(f.kind, line))
+	field := hostEditorFields[e.focus]
+	f := &forwardRulesEditor{kind: field.forward}
+	sources := e.forwardSources[field.forwardType()]
+	for i, line := range forwardEditorLines(e.values[e.focus]) {
+		rule := newForwardEditorRule(f.kind, line)
+		if i < len(sources) {
+			rule.source = sources[i]
+		}
+		f.rules = append(f.rules, rule)
 	}
 	if len(f.rules) == 0 {
 		f.addRule()
@@ -281,6 +293,7 @@ func (f *forwardRulesEditor) toggleRaw() {
 			f.err = "此规则使用 SSH 原文编辑"
 			return
 		}
+		structured.source = rule.source
 		*rule = structured
 		f.selectRule(f.selected, 0)
 		return
@@ -291,13 +304,14 @@ func (f *forwardRulesEditor) toggleRaw() {
 		f.selectRule(f.selected, field)
 		return
 	}
-	*rule = forwardEditorRule{raw: true, text: value}
+	*rule = forwardEditorRule{source: rule.source, raw: true, text: value}
 	f.selectRule(f.selected, 0)
 }
 
 func (e *hostConfigEditor) applyForwardRules() {
 	f := e.forward
 	var lines []string
+	var sources []int
 	for i, rule := range f.rules {
 		value, field, message := rule.configValue(f.kind)
 		if message != "" {
@@ -307,11 +321,78 @@ func (e *hostConfigEditor) applyForwardRules() {
 		}
 		if value != "" {
 			lines = append(lines, value)
+			sources = append(sources, rule.source)
 		}
 	}
+	e.forwardSources[hostEditorFields[e.focus].forwardType()] = sources
 	e.values[e.focus] = strings.Join(lines, "\n")
 	e.caret = len([]rune(e.values[e.focus]))
 	e.forward = nil
+}
+
+// The editor separates rules by type, but YAML can interleave all three types.
+// Restore surviving nodes at their original positions, keeping comments attached
+// through edits and deletions. Insert new rules before the next surviving peer.
+func (e *hostConfigEditor) writeForwards(host *yaml.Node) error {
+	seq := yamlChild(host, "forwards")
+	if seq == nil {
+		if err := setYAML(host, "forwards", []yamlForward{}); err != nil {
+			return err
+		}
+		seq = yamlChild(host, "forwards")
+	}
+	old := seq.Content
+	slots := make([][]*yaml.Node, len(old)+1)
+	for i, field := range hostEditorFields {
+		if field.forward == 0 {
+			continue
+		}
+		kind := field.forwardType()
+		sources := e.forwardSources[kind]
+		var pending []*yaml.Node
+		for j, line := range forwardEditorLines(e.values[i]) {
+			parts := strings.Fields(line)
+			if len(parts) < 1 || len(parts) > 2 {
+				return fmt.Errorf("转发规则格式错误")
+			}
+			rule := yamlForward{Type: kind, Listen: parts[0]}
+			if len(parts) == 2 {
+				rule.Target = parts[1]
+			}
+			if j >= len(sources) || sources[j] == 0 {
+				var node yaml.Node
+				if err := node.Encode(rule); err != nil {
+					return err
+				}
+				pending = append(pending, &node)
+				continue
+			}
+			index := sources[j] - 1
+			node := old[index]
+			prev := e.document.hosts[e.block].Options.Forwards[index]
+			if prev.Listen != rule.Listen {
+				if err := setYAML(node, "listen", rule.Listen); err != nil {
+					return err
+				}
+			}
+			if prev.Target != rule.Target {
+				if err := setYAML(node, "target", rule.Target); err != nil {
+					return err
+				}
+			}
+			slots[index] = append(pending, node)
+			pending = nil
+		}
+		slots[len(old)] = append(slots[len(old)], pending...)
+	}
+	seq.Content = nil
+	for _, nodes := range slots {
+		seq.Content = append(seq.Content, nodes...)
+	}
+	if len(seq.Content) == 0 {
+		return setYAML(host, "forwards", nil)
+	}
+	return nil
 }
 
 func (p *sshPrompt) updateForwardEditor(msg tea.Msg) (tea.Model, tea.Cmd) {

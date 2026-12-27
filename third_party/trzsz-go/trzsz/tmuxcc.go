@@ -387,7 +387,7 @@ func (t *trzszTransfer) tmuxccServerOutput(buf []byte) {
 		output = buf[16:]
 	}
 	if output != nil && bytes.HasPrefix(output, t.tmuxPaneID) { // current pane
-		if t.tunnelConnected { // ignore current pane output
+		if t.tunnelConnected.Load() { // ignore current pane output
 			t.writeTraceLog(buf, "igtout")
 			return
 		}

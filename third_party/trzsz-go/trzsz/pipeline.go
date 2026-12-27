@@ -43,8 +43,38 @@ const kAckChanBufferSize = 5
 
 type pipelineContext struct {
 	context.Context
-	cancel context.CancelCauseFunc
-	succ   chan struct{}
+	cancel     context.CancelCauseFunc
+	workers    sync.WaitGroup
+	initialAck chan struct{}
+}
+
+func newPipelineContext() *pipelineContext {
+	c, cancel := context.WithCancelCause(context.Background())
+	return &pipelineContext{Context: c, cancel: cancel, initialAck: make(chan struct{})}
+}
+
+// The caller closes the file as soon as this returns. In particular, an archive
+// reader or writer may still be switching files when a different stage fails.
+func (t *trzszTransfer) waitForPipeline(ctx *pipelineContext, digest <-chan []byte) ([]byte, error) {
+	defer ctx.cancel(nil)
+	done := make(chan struct{})
+	go func() {
+		ctx.workers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		// A failed disk or codec operation must also wake the protocol reader,
+		// even when the transfer timeout is disabled.
+		t.stopped.Store(true)
+		t.buffer.stopBuffer()
+		<-done
+	}
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	return <-digest, nil
 }
 
 type trzszData struct {
@@ -146,15 +176,18 @@ func (b *sendDataWriter) Write(p []byte) (int, error) {
 			return 0, err
 		}
 
-		if b.transfer.bufInitPhase.Load() {
-			b.transfer.bufInitWG.Add(1)
-		}
+		// Only one full chunk is in flight while discovering the buffer size.
+		waitForAck := b.transfer.bufInitPhase.Load()
 		if !b.deliver(b.buffer.Bytes()) {
 			return 0, b.ctx.Err()
 		}
 
-		if b.transfer.bufInitPhase.Load() {
-			b.transfer.bufInitWG.Wait()
+		if waitForAck {
+			select {
+			case <-b.ctx.initialAck:
+			case <-b.ctx.Done():
+				return 0, b.ctx.Err()
+			}
 		}
 		b.bufSize = b.transfer.bufferSize.Load()
 		b.buffer = bytes.NewBuffer(make([]byte, 0, b.bufSize))
@@ -481,7 +514,7 @@ func (t *trzszTransfer) recvCompressFlag(size int64) (bool, error) {
 
 func (t *trzszTransfer) pipelineCalculateMD5(ctx *pipelineContext, md5SourceChan <-chan []byte) <-chan []byte {
 	md5DigestChan := make(chan []byte, 1)
-	go func() {
+	ctx.workers.Go(func() {
 		defer close(md5DigestChan)
 		hasher := md5.New()
 		for buf := range md5SourceChan {
@@ -497,14 +530,14 @@ func (t *trzszTransfer) pipelineCalculateMD5(ctx *pipelineContext, md5SourceChan
 			return
 		}
 		md5DigestChan <- hasher.Sum(nil)
-	}()
+	})
 	return md5DigestChan
 }
 
 func (t *trzszTransfer) pipelineReadData(ctx *pipelineContext, file fileReader) (<-chan []byte, <-chan []byte) {
 	fileDataChan := make(chan []byte, 100)
 	md5SourceChan := make(chan []byte, 100)
-	go func() {
+	ctx.workers.Go(func() {
 		defer close(fileDataChan)
 		defer close(md5SourceChan)
 		step := int64(0)
@@ -537,13 +570,13 @@ func (t *trzszTransfer) pipelineReadData(ctx *pipelineContext, file fileReader) 
 				return
 			}
 		}
-	}()
+	})
 	return fileDataChan, md5SourceChan
 }
 
 func (t *trzszTransfer) pipelineEncodeData(ctx *pipelineContext, fileDataChan <-chan []byte, compress bool) <-chan trzszData {
 	sendDataChan := make(chan trzszData, 5)
-	go func() {
+	ctx.workers.Go(func() {
 		defer close(sendDataChan)
 
 		var err error
@@ -587,7 +620,7 @@ func (t *trzszTransfer) pipelineEncodeData(ctx *pipelineContext, fileDataChan <-
 				return
 			}
 		}
-	}()
+	})
 	return sendDataChan
 }
 
@@ -642,9 +675,6 @@ func (t *trzszTransfer) pipelineRecvFinalAck(ctx *pipelineContext, size int64, p
 		}
 
 		if step == size {
-			if ctx.Err() == nil {
-				ctx.succ <- struct{}{}
-			}
 			break
 		}
 	}
@@ -664,7 +694,7 @@ func (t *trzszTransfer) pipelineSendData(ctx *pipelineContext, sendDataChan <-ch
 			return ctx.Err()
 		}
 	}
-	go func() {
+	ctx.workers.Go(func() {
 		defer close(ackChan)
 		for data := range sendDataChan {
 			if ctx.Err() != nil {
@@ -693,7 +723,7 @@ func (t *trzszTransfer) pipelineSendData(ctx *pipelineContext, sendDataChan <-ch
 				}
 			}
 		}
-	}()
+	})
 	return ackChan
 }
 
@@ -702,7 +732,7 @@ func (t *trzszTransfer) pipelineRecvAck(ctx *pipelineContext, size int64, ackCha
 	if showProgress {
 		progressChan = make(chan int64, 100)
 	}
-	go func() {
+	ctx.workers.Go(func() {
 		if showProgress {
 			defer close(progressChan)
 		}
@@ -734,23 +764,25 @@ func (t *trzszTransfer) pipelineRecvAck(ctx *pipelineContext, size int64, ackCha
 				chunkTime := time.Since(ack.begin)
 				bufSize := t.bufferSize.Load()
 
-				if length == bufSize && chunkTime < 500*time.Millisecond && bufSize < t.transferConfig.MaxBufSize {
+				grow := length == bufSize && chunkTime < 500*time.Millisecond && bufSize < t.transferConfig.MaxBufSize
+				if grow {
 					t.bufferSize.Store(min(bufSize*2, t.transferConfig.MaxBufSize))
-					if t.bufInitPhase.Load() {
-						t.bufInitWG.Done()
-					}
-				} else {
-					if t.bufInitPhase.Load() {
-						t.bufInitPhase.Store(false)
-						t.bufInitWG.Done()
-					}
-					if chunkTime >= 2*time.Second && length <= bufSize {
-						bufSize = max(bufSize/int64(chunkTime/time.Second), 1024)
-						t.bufferSize.Store(bufSize)
-					}
+				} else if chunkTime >= 2*time.Second && length <= bufSize {
+					bufSize = max(bufSize/int64(chunkTime/time.Second), 1024)
+					t.bufferSize.Store(bufSize)
 				}
 
 				t.setLastChunkTime(chunkTime)
+				if t.bufInitPhase.Load() {
+					if !grow {
+						t.bufInitPhase.Store(false)
+					}
+					select {
+					case ctx.initialAck <- struct{}{}:
+					case <-ctx.Done():
+						return
+					}
+				}
 			} else {
 				ignoreChunkTimeCount--
 			}
@@ -763,14 +795,13 @@ func (t *trzszTransfer) pipelineRecvAck(ctx *pipelineContext, size int64, ackCha
 			return
 		}
 		t.pipelineRecvFinalAck(ctx, size, progressChan)
-	}()
+	})
 	return progressChan
 }
 
 func (t *trzszTransfer) pipelineShowProgress(ctx *pipelineContext, progress progressCallback,
-	progressChan <-chan int64) *sync.WaitGroup {
-	var wg sync.WaitGroup
-	wg.Go(func() {
+	progressChan <-chan int64) {
+	ctx.workers.Go(func() {
 		for step := range progressChan {
 			progress.onStep(step)
 			if ctx.Err() != nil {
@@ -778,7 +809,6 @@ func (t *trzszTransfer) pipelineShowProgress(ctx *pipelineContext, progress prog
 			}
 		}
 	})
-	return &wg
 }
 
 func (t *trzszTransfer) sendFileDataV2(file fileReader, progress progressCallback) ([]byte, error) {
@@ -787,10 +817,7 @@ func (t *trzszTransfer) sendFileDataV2(file fileReader, progress progressCallbac
 		return nil, err
 	}
 
-	c, cancel := context.WithCancelCause(context.Background())
-	ctx := &pipelineContext{c, cancel, make(chan struct{}, 1)}
-	defer ctx.cancel(nil)
-	defer close(ctx.succ)
+	ctx := newPipelineContext()
 
 	fileDataChan, md5SourceChan := t.pipelineReadData(ctx, file)
 
@@ -804,16 +831,9 @@ func (t *trzszTransfer) sendFileDataV2(file fileReader, progress progressCallbac
 	progressChan := t.pipelineRecvAck(ctx, file.getSize(), ackChan, showProgress)
 
 	if showProgress {
-		wg := t.pipelineShowProgress(ctx, progress, progressChan)
-		defer wg.Wait()
+		t.pipelineShowProgress(ctx, progress, progressChan)
 	}
-
-	select {
-	case <-ctx.succ:
-		return <-md5DigestChan, nil
-	case <-ctx.Done():
-		return nil, context.Cause(ctx)
-	}
+	return t.waitForPipeline(ctx, md5DigestChan)
 }
 
 func (t *trzszTransfer) pipelineRecvBase64Data() ([]byte, *time.Time, error) {
@@ -848,7 +868,7 @@ func (t *trzszTransfer) pipelineRecvBinaryData() ([]byte, *time.Time, error) {
 
 func (t *trzszTransfer) pipelineSendAck(ctx *pipelineContext, size int64, ackChan <-chan int) chan<- struct{} {
 	ackImmediatelyChan := make(chan struct{}, 1)
-	go func() {
+	ctx.workers.Go(func() {
 		// send an ack for each step
 		for length := range ackChan {
 			if err := t.checkStopAndPause("SUCC"); err != nil {
@@ -883,9 +903,6 @@ func (t *trzszTransfer) pipelineSendAck(ctx *pipelineContext, size int64, ackCha
 			}
 
 			if step == size {
-				if ctx.Err() == nil {
-					ctx.succ <- struct{}{}
-				}
 				break
 			}
 
@@ -894,14 +911,14 @@ func (t *trzszTransfer) pipelineSendAck(ctx *pipelineContext, size int64, ackCha
 			case <-time.After(200 * time.Millisecond):
 			}
 		}
-	}()
+	})
 	return ackImmediatelyChan
 }
 
 func (t *trzszTransfer) pipelineRecvData(ctx *pipelineContext) (<-chan int, <-chan []byte) {
 	ackChan := make(chan int, 100)
 	recvDataChan := make(chan []byte, 100)
-	go func() {
+	ctx.workers.Go(func() {
 		defer close(ackChan)
 		defer close(recvDataChan)
 		t.savedSteps.Store(0)
@@ -939,14 +956,14 @@ func (t *trzszTransfer) pipelineRecvData(ctx *pipelineContext) (<-chan int, <-ch
 				return
 			}
 		}
-	}()
+	})
 	return ackChan, recvDataChan
 }
 
 func (t *trzszTransfer) pipelineDecodeData(ctx *pipelineContext, recvDataChan <-chan []byte, compress bool) (<-chan []byte, <-chan []byte) {
 	fileDataChan := make(chan []byte, 100)
 	md5SourceChan := make(chan []byte, 100)
-	go func() {
+	ctx.workers.Go(func() {
 		defer close(fileDataChan)
 		defer close(md5SourceChan)
 		var err error
@@ -969,17 +986,24 @@ func (t *trzszTransfer) pipelineDecodeData(ctx *pipelineContext, recvDataChan <-
 			return
 		}
 		defer reader.Close()
+		var buffer []byte
 		for ctx.Err() == nil {
-			buffer := make([]byte, 32*1024)
+			if len(buffer) == 0 {
+				buffer = make([]byte, 32*1024)
+			}
 			n, err := reader.Read(buffer)
 			if n > 0 {
+				// Base64 decoding returns short reads. Hand both consumers an
+				// immutable prefix and use only the untouched tail for later reads.
+				data := buffer[:n:n]
+				buffer = buffer[n:]
 				select {
-				case fileDataChan <- buffer[:n]:
+				case fileDataChan <- data:
 				case <-ctx.Done():
 					return
 				}
 				select {
-				case md5SourceChan <- buffer[:n]:
+				case md5SourceChan <- data:
 				case <-ctx.Done():
 					return
 				}
@@ -992,7 +1016,7 @@ func (t *trzszTransfer) pipelineDecodeData(ctx *pipelineContext, recvDataChan <-
 				return
 			}
 		}
-	}()
+	})
 	return fileDataChan, md5SourceChan
 }
 
@@ -1002,7 +1026,7 @@ func (t *trzszTransfer) pipelineSaveData(ctx *pipelineContext, file fileWriter, 
 	if showProgress {
 		progressChan = make(chan int64, 100)
 	}
-	go func() {
+	ctx.workers.Go(func() {
 		defer close(ackImmediatelyChan)
 		if showProgress {
 			defer close(progressChan)
@@ -1034,7 +1058,7 @@ func (t *trzszTransfer) pipelineSaveData(ctx *pipelineContext, file fileWriter, 
 			return
 		}
 		ackImmediatelyChan <- struct{}{}
-	}()
+	})
 	return progressChan
 }
 
@@ -1046,10 +1070,7 @@ func (t *trzszTransfer) recvFileDataV2(file fileWriter, size int64, progress pro
 		return nil, err
 	}
 
-	c, cancel := context.WithCancelCause(context.Background())
-	ctx := &pipelineContext{c, cancel, make(chan struct{}, 1)}
-	defer ctx.cancel(nil)
-	defer close(ctx.succ)
+	ctx := newPipelineContext()
 
 	ackChan, recvDataChan := t.pipelineRecvData(ctx)
 
@@ -1063,14 +1084,7 @@ func (t *trzszTransfer) recvFileDataV2(file fileWriter, size int64, progress pro
 	progressChan := t.pipelineSaveData(ctx, file, size, fileDataChan, ackImmediatelyChan, showProgress)
 
 	if showProgress {
-		wg := t.pipelineShowProgress(ctx, progress, progressChan)
-		defer wg.Wait()
+		t.pipelineShowProgress(ctx, progress, progressChan)
 	}
-
-	select {
-	case <-ctx.succ:
-		return <-md5DigestChan, nil
-	case <-ctx.Done():
-		return nil, context.Cause(ctx)
-	}
+	return t.waitForPipeline(ctx, md5DigestChan)
 }

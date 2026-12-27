@@ -28,7 +28,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -41,11 +40,12 @@ const (
 )
 
 type sshExpect struct {
-	param *sshParam
-	pre   string
-	ctx   context.Context
-	out   chan []byte
-	err   chan []byte
+	param           *sshParam
+	pre             string
+	ctx             context.Context
+	out             chan []byte
+	err             chan []byte
+	captureQuestion bool
 }
 
 type expectSender struct {
@@ -57,8 +57,7 @@ type expectSender struct {
 type caseSend struct {
 	pattern string
 	sender  *expectSender
-	re      *regexp.Regexp
-	buffer  strings.Builder
+	matcher *expectMatcher
 }
 
 type caseSendList struct {
@@ -213,19 +212,11 @@ func (c *caseSendList) splitConfig(config string) (string, string, error) {
 		return "", "", fmt.Errorf("invalid expect case send")
 	}
 	pattern := strings.TrimSpace(config[:index])
-	send := strings.TrimSpace(config[index+1:])
+	send := strings.TrimSpace(config[index:])
 	if pattern == "" || send == "" {
 		return "", "", fmt.Errorf("invalid expect case send")
 	}
 	return pattern, send, nil
-}
-
-func (c *caseSendList) addCase(re *regexp.Regexp, pattern string, sender *expectSender) {
-	c.list = append(c.list, &caseSend{
-		pattern: pattern,
-		sender:  sender,
-		re:      re,
-	})
 }
 
 func (c *caseSendList) addCaseSendText(config string) error {
@@ -233,22 +224,19 @@ func (c *caseSendList) addCaseSendText(config string) error {
 	if err != nil {
 		return err
 	}
-	expr := wildcardToRegexp(pattern)
-	re, err := regexp.Compile(expr)
+	matcher, err := newExpectMatcher(pattern)
 	if err != nil {
-		return fmt.Errorf("compile expect expr [%s] failed: %v", expr, err)
+		return fmt.Errorf("compile expect pattern [%s] failed: %v", pattern, err)
 	}
-	c.addCase(re, pattern, newTextSender(c.expect, text))
+	c.list = append(c.list, &caseSend{pattern, newTextSender(c.expect, text), matcher})
 	return nil
 }
 
-func (c *caseSendList) handleOutput(output string) {
+func (c *caseSendList) handleOutput(output []byte) {
 	for _, cs := range c.list {
-		cs.buffer.WriteString(output)
-		if cs.re.MatchString(cs.buffer.String()) {
+		if cs.matcher.match(output) {
 			debug("expect case match: %s", cs.pattern)
 			cs.sender.sendInput(c.writer, "case")
-			cs.buffer.Reset()
 		} else {
 			debug("expect case not match: %s", cs.pattern)
 		}
@@ -289,6 +277,7 @@ func (e *sshExpect) wrapOutput(reader io.Reader, writer io.WriteCloser, ch chan 
 		defer func() { _ = writer.Close() }()
 	}
 	if reader == nil {
+		close(ch)
 		return
 	}
 	buf, err := e.captureOutput(reader, ch)
@@ -329,48 +318,51 @@ func drainOrClosed[T any](ch <-chan T) {
 }
 
 func (e *sshExpect) waitForPattern(pattern string, caseSends *caseSendList) (string, error) {
-	expr := wildcardToRegexp(pattern)
-	re, err := regexp.Compile(expr)
+	matcher, err := newExpectMatcher(pattern)
 	if err != nil {
-		warning("compile expect expr [%s] failed: %v", expr, err)
+		warning("compile expect pattern [%s] failed: %v", pattern, err)
 		return "", err
 	}
-	var builder strings.Builder
+	var question strings.Builder
+	var stdout, stderr expectStream
 	out, errOut := e.out, e.err
-	for {
+	for out != nil || errOut != nil {
 		var buf []byte
 		var ok bool
 		select {
 		case <-e.ctx.Done():
 			return "", e.ctx.Err()
 		case buf, ok = <-out:
+			buf = stdout.read(buf, !ok)
 			if !ok {
 				out = nil
 			}
 		case buf, ok = <-errOut:
+			buf = stderr.read(buf, !ok)
 			if !ok {
 				errOut = nil
 			}
 		}
-		if out == nil && errOut == nil {
-			return "", io.EOF
-		}
 		if len(buf) == 0 {
 			continue
 		}
-		output := strconv.QuoteToASCII(string(buf))
-		caseSends.handleOutput(output[1 : len(output)-1])
-		builder.WriteString(output[1 : len(output)-1])
-		if pattern != "" && re.MatchString(builder.String()) {
+		caseSends.handleOutput(buf)
+		if e.captureQuestion {
+			question.Write(buf)
+		}
+		if pattern != "" && matcher.match(buf) {
 			debug("expect match: %s", pattern)
 			// cleanup for next expect
 			drainOrClosed(e.out)
 			drainOrClosed(e.err)
-			return builder.String(), nil
+			// Preserve the escaped %q argument expected by existing helpers.
+			text := strconv.QuoteToASCII(question.String())
+			return text[1 : len(text)-1], nil
 		} else {
 			debug("expect not match: %s", pattern)
 		}
 	}
+	return "", io.EOF
 }
 
 func (e *sshExpect) getExpectSender(idx int, question string) *expectSender {
@@ -403,6 +395,9 @@ func (e *sshExpect) execInteractions(writer io.Writer, expectCount int) {
 				warning("Invalid ExpectCaseSendText%d: %v", idx, err)
 			}
 		}
+		// Only commands taking %q require the complete output of the step.
+		command := getOptionConfig(e.param.args, fmt.Sprintf("%sExpectSendOtp%d", e.pre, idx))
+		e.captureQuestion = strings.Contains(command, "%q")
 		question, err := e.waitForPattern(pattern, caseSends)
 		if err != nil {
 			return
@@ -465,8 +460,10 @@ func execExpectInteractions(sshConn *sshConnection) {
 	expect := &sshExpect{
 		param: sshConn.param,
 		ctx:   ctx,
-		out:   make(chan []byte, 10),
-		err:   make(chan []byte, 10),
+		// Deliver directly to the matcher. At EOF, wrapOutput must not
+		// race it for the last prompt left in a buffered channel.
+		out: make(chan []byte),
+		err: make(chan []byte),
 	}
 	go expect.wrapOutput(sshConn.serverOut, outWriter, expect.out)
 	go expect.wrapOutput(sshConn.serverErr, errWriter, expect.err)

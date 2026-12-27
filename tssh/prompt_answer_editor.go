@@ -331,6 +331,10 @@ func (p *sshPrompt) updateAnswerEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		p.width, p.height = max(1, msg.Width), max(1, msg.Height)
+		if p.picker != nil {
+			// The hidden question preview will wrap differently on return.
+			p.picker.offset = 0
+		}
 	case tea.MouseWheelMsg:
 		if a.deleting || msg.Mod != 0 || !p.mouseInView(msg.X, msg.Y) || promptMouseMode() == tea.MouseModeNone {
 			break

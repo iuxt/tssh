@@ -165,7 +165,7 @@ func TestSetupSessionLoggingConfiguration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			userHomeDir = t.TempDir()
 			onExitFuncs = nil
-			main, err := parseConfig([]byte("version: 1\n"+tc.main))
+			main, err := parseConfig([]byte("version: 1\n" + tc.main))
 			require.NoError(t, err)
 			userConfig = &tsshConfig{config: main}
 			args := &sshArgs{Destination: "target"}

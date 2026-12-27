@@ -90,11 +90,6 @@ func (w *mockWriter) Close() error {
 	return nil
 }
 
-func newPipelineContext() *pipelineContext {
-	c, cancel := context.WithCancelCause(context.Background())
-	return &pipelineContext{c, cancel, make(chan struct{}, 1)}
-}
-
 func assertChannelClosed(t *testing.T, ch any) {
 	t.Helper()
 	if c, ok := ch.(<-chan []byte); ok {

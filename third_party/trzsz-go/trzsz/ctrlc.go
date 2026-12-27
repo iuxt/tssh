@@ -118,10 +118,8 @@ func (t *trzszTransfer) confirmStopTransfer() {
 		writer := &promptWriter{t.trzszFilter.trigger.tmuxPrefix, t.trzszFilter.clientOut}
 		if progress := t.trzszFilter.progress.Load(); progress != nil {
 			progress.setPause(true)
-			defer func() {
-				progress.setTerminalColumns(t.trzszFilter.options.TerminalColumns)
-				progress.setPause(false)
-			}()
+			// SetTerminalColumns also updates the progress bar while paused.
+			defer progress.setPause(false)
 			time.Sleep(50 * time.Millisecond)   // wait for the progress bar output
 			_, _ = writer.Write([]byte("\r\n")) // keep the progress bar displayed
 		}

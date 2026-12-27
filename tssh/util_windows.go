@@ -25,7 +25,6 @@ SOFTWARE.
 package tssh
 
 import (
-	"os"
 	"path/filepath"
 	"unsafe"
 
@@ -60,10 +59,6 @@ func isRemoteSshEnv(pid int) bool {
 		pid = int(pbi.InheritedFromUniqueProcessId)
 	}
 	return false
-}
-
-func isNoGUI() bool {
-	return isRemoteSshEnv(os.Getppid())
 }
 
 func getIterm2Session() *iterm2.Session {

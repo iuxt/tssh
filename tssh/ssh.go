@@ -266,28 +266,23 @@ type sshConnection struct {
 	cmd       string
 	tty       bool
 	closed    atomic.Bool
-	closeMu   sync.Mutex
-	exited    atomic.Bool
-	waitWarn  sync.WaitGroup
+	closeOnce sync.Once
+	exitMu    sync.Mutex
+	exited    bool
 
 	isTransferringFiles func() bool
 }
 
 func (c *sshConnection) Close() {
-	c.closeMu.Lock()
-	defer c.closeMu.Unlock()
-	if !c.closed.CompareAndSwap(false, true) {
-		return
-	}
-	if c.serverIn != nil {
-		_ = c.serverIn.Close()
-	}
-	if c.session != nil {
-		_ = c.session.Close()
-	}
-	if c.client != nil {
-		_ = c.client.Close()
-	}
+	c.closeOnce.Do(func() {
+		c.closed.Store(true)
+		// A signal or keepalive timeout can arrive during session setup or
+		// with a write blocked on the SSH window. Closing the transport
+		// interrupts all channels without sending a competing stdin EOF.
+		if c.client != nil {
+			_ = c.client.Close()
+		}
+	})
 }
 
 func (c *sshConnection) waitUntilExit() int {
@@ -295,7 +290,9 @@ func (c *sshConnection) waitUntilExit() int {
 	go func() {
 		defer close(done)
 
-		if err := c.session.Wait(); err != nil && enableWarningLogging && !c.exited.Load() {
+		err := c.session.Wait()
+		c.exitMu.Lock()
+		if err != nil && enableWarningLogging && !c.exited {
 			var msg string
 			switch e := err.(type) {
 			case *ssh.ExitError:
@@ -312,6 +309,7 @@ func (c *sshConnection) waitUntilExit() int {
 			warning("%s", msg)
 		}
 
+		c.exitMu.Unlock()
 		done <- c.session.GetExitCode()
 	}()
 
@@ -320,19 +318,19 @@ func (c *sshConnection) waitUntilExit() int {
 		debug("force exit with code: %d", code)
 		return code
 	case code := <-done:
-		c.waitWarn.Wait()
 		debug("session wait completed with code: %d", code)
 		return code
 	}
 }
 
 func (c *sshConnection) forceExit(code int, msg string) {
-	if !c.exited.CompareAndSwap(false, true) {
+	c.exitMu.Lock()
+	if c.exited {
+		c.exitMu.Unlock()
 		return
 	}
-
+	c.exited = true
 	if enableWarningLogging {
-		c.waitWarn.Add(1)
 		if isTerminal && c.tty {
 			if isRunningTmuxIntegration() {
 				detachTmuxIntegration()
@@ -340,8 +338,8 @@ func (c *sshConnection) forceExit(code int, msg string) {
 			_, _ = os.Stderr.Write([]byte("\n\r")) // make the top message still visible after exiting
 		}
 		warning("%s", msg)
-		c.waitWarn.Done()
 	}
+	c.exitMu.Unlock()
 
 	go func() {
 		time.Sleep(200 * time.Millisecond)
@@ -376,53 +374,116 @@ func (c *sshConnection) forceExit(code int, msg string) {
 }
 
 type sshSessionWrapper struct {
-	ssh.Session
+	*ssh.Session
+	sizeMu   sync.Mutex
 	height   int
 	width    int
-	exitCode int
+	exitCode atomic.Int64
 }
 
-func (s *sshSessionWrapper) Wait() error {
-	err := s.Session.Wait()
-	if err == nil {
-		s.exitCode = 0
-		return nil
-	}
+// Session.Run, Output and CombinedOutput use ssh.Session.Wait internally,
+// bypassing this wrapper's Wait. Record their results at the same boundary.
+func (s *sshSessionWrapper) recordExitStatus(err error) error {
 	var exitErr *ssh.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitStatus() > 0 {
-		s.exitCode = exitErr.ExitStatus()
-	} else {
-		s.exitCode = 255
+	switch {
+	case err == nil:
+		s.exitCode.Store(0)
+	case errors.As(err, &exitErr) && exitErr.ExitStatus() > 0:
+		s.exitCode.Store(int64(exitErr.ExitStatus()))
+	default:
+		s.exitCode.Store(255)
 	}
 	return err
 }
 
+func (s *sshSessionWrapper) Wait() error {
+	return s.recordExitStatus(s.Session.Wait())
+}
+
+func (s *sshSessionWrapper) Run(cmd string) error {
+	return s.recordExitStatus(s.Session.Run(cmd))
+}
+
+func (s *sshSessionWrapper) Output(cmd string) ([]byte, error) {
+	out, err := s.Session.Output(cmd)
+	return out, s.recordExitStatus(err)
+}
+
+func (s *sshSessionWrapper) CombinedOutput(cmd string) ([]byte, error) {
+	out, err := s.Session.CombinedOutput(cmd)
+	return out, s.recordExitStatus(err)
+}
+
+// The transfer filter and terminal keepalive can write from different
+// goroutines. SSH channel writes and CloseWrite must be serialized.
+type sessionInput struct {
+	mu   sync.Mutex
+	pipe io.WriteCloser
+}
+
+func (in *sessionInput) Write(p []byte) (int, error) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.pipe == nil {
+		return 0, io.ErrClosedPipe
+	}
+	return in.pipe.Write(p)
+}
+
+func (in *sessionInput) Close() error {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.pipe == nil {
+		return nil
+	}
+	err := in.pipe.Close()
+	in.pipe = nil
+	return err
+}
+
+func (s *sshSessionWrapper) StdinPipe() (io.WriteCloser, error) {
+	pipe, err := s.Session.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	return &sessionInput{pipe: pipe}, nil
+}
+
 func (s *sshSessionWrapper) RequestPty(term string, height, width int, termmodes ssh.TerminalModes) error {
+	s.sizeMu.Lock()
+	defer s.sizeMu.Unlock()
 	s.height, s.width = height, width
 	return s.Session.RequestPty(term, height, width, termmodes)
 }
 
 func (s *sshSessionWrapper) WindowChange(height, width int) error {
+	s.sizeMu.Lock()
+	defer s.sizeMu.Unlock()
 	s.height, s.width = height, width
 	return s.Session.WindowChange(height, width)
 }
 
 func (s *sshSessionWrapper) RedrawScreen() {
+	// Keep the temporary size and its restore together so the restore
+	// cannot overwrite a newer terminal resize.
+	s.sizeMu.Lock()
+	defer s.sizeMu.Unlock()
 	if s.height <= 0 || s.width <= 0 {
 		return
 	}
-	height, width := s.height, s.width
-	_ = s.WindowChange(height, width+1)
+	_ = s.Session.WindowChange(s.height, s.width+1)
 	time.Sleep(10 * time.Millisecond) // fix redraw issue in `screen`
-	_ = s.WindowChange(height, width)
+	_ = s.Session.WindowChange(s.height, s.width)
 }
 
 func (s *sshSessionWrapper) GetTerminalWidth() int {
+	s.sizeMu.Lock()
+	defer s.sizeMu.Unlock()
 	return s.width
 }
 
 func (s *sshSessionWrapper) GetExitCode() int {
-	return s.exitCode
+	return int(s.exitCode.Load())
 }
 
 type sshClientWrapper struct {
@@ -469,7 +530,7 @@ func (c *sshClientWrapper) NewSession() (SshSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &sshSessionWrapper{Session: *session}, nil
+	return &sshSessionWrapper{Session: session}, nil
 }
 
 func (c *sshClientWrapper) OpenChannel(channelType string, extra []byte) (ssh.Channel, <-chan *ssh.Request, error) {

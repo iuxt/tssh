@@ -1,13 +1,17 @@
 package tssh
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -72,13 +76,98 @@ func newExitStatusTestClient(t *testing.T, requestType string, status uint32) Ss
 }
 
 func TestRemoteExitStatus(t *testing.T) {
-	client := newExitStatusTestClient(t, "exec", 42)
+	for _, method := range []string{"Wait", "Run", "Output", "CombinedOutput"} {
+		t.Run(method, func(t *testing.T) {
+			client := newExitStatusTestClient(t, "exec", 42)
+			session, err := client.NewSession()
+			require.NoError(t, err)
+			defer session.Close()
+			var output []byte
+			switch method {
+			case "Wait":
+				require.NoError(t, session.Start("false"))
+				err = session.Wait()
+			case "Run":
+				err = session.Run("false")
+			case "Output":
+				output, err = session.Output("false")
+			case "CombinedOutput":
+				output, err = session.CombinedOutput("false")
+			}
+			var exitErr *ssh.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			require.Equal(t, 42, exitErr.ExitStatus())
+			assert.Equal(t, 42, session.GetExitCode())
+			if method == "Output" || method == "CombinedOutput" {
+				assert.Equal(t, "remote output", string(output))
+			}
+		})
+	}
+}
+
+func TestRedrawDuringWindowChange(t *testing.T) {
+	client := newExitStatusTestClient(t, "unused", 0)
 	session, err := client.NewSession()
 	require.NoError(t, err)
 	defer session.Close()
-	require.NoError(t, session.Start("false"))
-	require.Error(t, session.Wait())
-	assert.Equal(t, 42, session.GetExitCode())
+	require.NoError(t, session.WindowChange(24, 80))
+
+	var wg sync.WaitGroup
+	wg.Go(func() { session.RedrawScreen() })
+	for width := 81; width <= 120; width++ {
+		require.NoError(t, session.WindowChange(24, width))
+		_ = session.GetTerminalWidth()
+	}
+	wg.Wait()
+	require.Equal(t, 120, session.GetTerminalWidth())
+}
+
+func TestRemoteExitDuringStdinForward(t *testing.T) {
+	client := newExitStatusTestClient(t, "exec", 0)
+	session, err := client.NewSession()
+	require.NoError(t, err)
+	in, err := session.StdinPipe()
+	require.NoError(t, err)
+	conn := &sshConnection{client: client, session: session, serverIn: in}
+	require.NoError(t, session.Start("true"))
+	input := bytes.NewReader(make([]byte, 1<<20))
+	var wg sync.WaitGroup
+	wg.Go(func() { forwardInput(input, in, false, 0, 0, conn) })
+	code := conn.waitUntilExit()
+	conn.Close()
+	wg.Wait()
+	require.Zero(t, code)
+}
+
+type blockedStdinClient struct {
+	SshClient
+	input *io.PipeReader
+}
+
+func (c *blockedStdinClient) Close() error { return c.input.Close() }
+
+func TestSessionShutdownInterruptsBlockedStdin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		in := &sessionInput{pipe: writer}
+		conn := &sshConnection{client: &blockedStdinClient{input: reader}, serverIn: in}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			forwardInput(bytes.NewReader([]byte("input")), in, false, 0, 0, conn)
+		}()
+		synctest.Wait()
+		go conn.Close()
+		synctest.Wait()
+		select {
+		case <-done:
+			_, err := in.Write([]byte("late input"))
+			require.ErrorIs(t, err, io.ErrClosedPipe)
+		default:
+			t.Fatal("connection close did not interrupt a blocked stdin write")
+		}
+	})
 }
 
 func TestSubsystemReturnsRemoteStatusWithoutStdinEOF(t *testing.T) {

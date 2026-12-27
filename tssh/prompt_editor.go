@@ -90,10 +90,12 @@ type hostConfigEditor struct {
 	block                   int // -1 means a new host
 	alias                   string
 	values, initial         []string
+	emptyOverrides          map[int]bool // explicitly empty YAML fields, true once cleared with Ctrl+U
 	focus, caret            int
 	passwordChanged         bool
 	err                     string
 	forward                 *forwardRulesEditor
+	forwardSources          map[string][]int // original YAML rule numbers, grouped by type
 	profileAnswers          map[string][]yamlAnswer
 	answers, initialAnswers []hostAnswer
 	answerEditor            *answerRulesEditor
@@ -115,7 +117,10 @@ func (p *sshPrompt) openEditor(create bool) {
 		p.notice = "打开配置失败：" + err.Error()
 		return
 	}
-	e := &hostConfigEditor{document: doc, block: -1, values: make([]string, len(hostEditorFields))}
+	e := &hostConfigEditor{
+		document: doc, block: -1, values: make([]string, len(hostEditorFields)),
+		emptyOverrides: make(map[int]bool), forwardSources: make(map[string][]int),
+	}
 	e.profileAnswers = p.config.config.profileAnswers
 	if !create {
 		e.alias = p.currentHost().Alias
@@ -131,7 +136,11 @@ func (p *sshPrompt) openEditor(create bool) {
 			return
 		}
 		e.values[0] = e.alias
+		for i, rule := range raw.Options.Forwards {
+			e.forwardSources[rule.Type] = append(e.forwardSources[rule.Type], i+1)
+		}
 		for i, field := range hostEditorFields[1:] {
+			option, present := values[strings.ToLower(field.key)]
 			switch field.key {
 			case "Password":
 				continue
@@ -143,7 +152,13 @@ func (p *sshPrompt) openEditor(create bool) {
 			case "GroupLabels":
 				e.values[i+1] = strings.Join(raw.GroupLabels, " ")
 			default:
-				e.values[i+1] = strings.Join(values[strings.ToLower(field.key)].values, "\n")
+				e.values[i+1] = strings.Join(option.values, "\n")
+			}
+			if field.forward != 0 && raw.Options.Forwards != nil && len(raw.Options.Forwards) == 0 {
+				present = true
+			}
+			if present && strings.TrimSpace(e.values[i+1]) == "" {
+				e.emptyOverrides[i+1] = false
 			}
 		}
 	}
@@ -340,8 +355,21 @@ func (p *sshPrompt) updateEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				break
 			}
-			if field.forward == 0 && editEditorText(&e.values[e.focus], &e.caret, key) && field.key == "Password" {
-				e.passwordChanged = true
+			if field.forward != 0 && key != "ctrl+u" {
+				break
+			}
+			if editEditorText(&e.values[e.focus], &e.caret, key) {
+				if field.key == "Password" {
+					e.passwordChanged = true
+				}
+				if key == "ctrl+u" {
+					if _, ok := e.emptyOverrides[e.focus]; ok {
+						e.emptyOverrides[e.focus] = true
+					}
+					if field.forward != 0 {
+						delete(e.forwardSources, field.forwardType())
+					}
+				}
 			}
 		default:
 			if field.forward != 0 {
@@ -383,7 +411,7 @@ func (e *hostConfigEditor) content() ([]byte, error) {
 			continue
 		}
 		value := strings.TrimSpace(e.values[index])
-		if value == strings.TrimSpace(e.initial[index]) {
+		if value == strings.TrimSpace(e.initial[index]) && !e.emptyOverrides[index] {
 			continue
 		}
 		if err := validateHostField(field.key, value); err != nil {
@@ -423,45 +451,18 @@ func (e *hostConfigEditor) content() ([]byte, error) {
 				return err
 			}
 		}
-		var forwards []yamlForward
 		editForwards := false
-		for _, field := range hostEditorFields {
-			if field.forward == 0 {
-				continue
-			}
-			key := strings.ToLower(field.key)
-			if _, ok := changed[key]; ok {
-				editForwards = true
-			}
-			text, _ := e.value(field.key)
-			for _, line := range forwardEditorLines(text) {
-				parts := strings.Fields(line)
-				if len(parts) < 1 || len(parts) > 2 {
-					return fmt.Errorf("转发规则格式错误")
-				}
-				f := yamlForward{Type: strings.TrimSuffix(key, "forward"), Listen: parts[0]}
-				if len(parts) == 2 {
-					f.Target = parts[1]
-				}
-				forwards = append(forwards, f)
-			}
-		}
-		if editForwards {
-			var value any
-			if len(forwards) > 0 {
-				value = forwards
-			}
-			if err := setYAML(host, "forwards", value); err != nil {
-				return err
-			}
-		}
 		for _, key := range slices.Sorted(maps.Keys(changed)) {
 			if strings.HasSuffix(key, "forward") {
+				editForwards = true
 				continue
 			}
 			if err := setEditorOption(host, key, changed[key]); err != nil {
 				return err
 			}
+		}
+		if editForwards {
+			return e.writeForwards(host)
 		}
 		return nil
 	})
@@ -589,7 +590,7 @@ func (e *hostConfigEditor) changed(i int) bool {
 	if hostEditorFields[i].key == "Answers" {
 		return e.answersChanged()
 	}
-	return e.values[i] != e.initial[i] || hostEditorFields[i].key == "Password" && e.passwordChanged
+	return e.values[i] != e.initial[i] || e.emptyOverrides[i] || hostEditorFields[i].key == "Password" && e.passwordChanged
 }
 
 func editorRow(left, right string, side int) string {

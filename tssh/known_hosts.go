@@ -76,12 +76,23 @@ func writeKnownHost(path, host string, key ssh.PublicKey) error {
 	return writeAll(file, []byte(line))
 }
 
-func addHostKey(args *sshArgs, path, host string, key ssh.PublicKey, ask, loginComplete bool) error {
+func addHostKey(args *sshArgs, path, host string, remote net.Addr, key ssh.PublicKey, ask, loginComplete bool) error {
 	addHostKeyMutex.Lock()
 	defer addHostKeyMutex.Unlock()
 	if loginComplete {
 		args.warning("The public key of the remote server has changed after login")
 		return fmt.Errorf("host key changed")
+	}
+
+	// Other logins may have created or updated the file since this
+	// connection loaded its snapshot. Check again before prompting.
+	db, err := knownhosts.NewDB(path)
+	if err == nil {
+		if err := db.HostKeyCallback()(host, remote, key); !knownhosts.IsHostUnknown(err) {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 
 	// writing only during the login process with the user's permission
@@ -368,7 +379,7 @@ func getHostKeyCallback(param *sshParam) (ssh.HostKeyCallback, []string, error) 
 			if acceptedKey == line {
 				return nil
 			}
-			if err := addHostKey(param.args, primaryPath, hostKeyName, key, ask, param.loginComplete.Load()); err != nil {
+			if err := addHostKey(param.args, primaryPath, hostKeyName, remote, key, ask, param.loginComplete.Load()); err != nil {
 				return err
 			}
 			acceptedKey = line

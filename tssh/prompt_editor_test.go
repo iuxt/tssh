@@ -339,6 +339,32 @@ func TestPromptEditPreservesCommentsAndProfile(t *testing.T) {
 	assert.NotContains(t, strings.ReplaceAll(string(data), "\r\n", ""), "\n")
 }
 
+func TestPromptEditorClearsExplicitEmptyValues(t *testing.T) {
+	const initial = `version: 1
+defaults:
+  user: inherited
+  identity_files: [first]
+  forwards: [{type: dynamic, listen: 1080}]
+hosts: [{name: demo, user: '', identity_files: [], forwards: []}]
+`
+	p, path := editorTestPrompt(t, initial)
+	answerKeys(p, "e", "ctrl+s")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, initial, string(data))
+	require.Empty(t, getConfig("demo", "User"))
+	require.Empty(t, getAllConfig("demo", "IdentityFile"))
+	require.Empty(t, getAllConfig("demo", "DynamicForward"))
+
+	answerKeys(p, "e", "down", "down", "ctrl+u")
+	require.True(t, p.editor.changed(p.editor.focus))
+	answerKeys(p, "pgdown", "ctrl+u", "f5", "down", "down", "ctrl+u", "ctrl+s")
+	require.Nil(t, p.editor)
+	require.Equal(t, "inherited", getConfig("demo", "User"))
+	require.Equal(t, []string{"first"}, getAllConfig("demo", "IdentityFile"))
+	require.Equal(t, []string{"1080"}, getAllConfig("demo", "DynamicForward"))
+}
+
 func TestPromptPasswordPreservedReplacedAndRemoved(t *testing.T) {
 	encoded, err := encodeSecret([]byte("old-password"))
 	require.NoError(t, err)
@@ -757,6 +783,46 @@ func TestPromptForwardEditorPreservesExistingRulesAndSupportsRawPaste(t *testing
 	require.Nil(t, p.editor)
 	assert.Equal(t, []string{":8080 localhost/80", "/tmp/listen /tmp/target", "%p localhost:81",
 		"5000 localhost:50", "6000 /tmp/new-target"}, getAllConfig("dev", "LocalForward"))
+}
+
+func TestPromptForwardEditorPreservesRuleOrderAndComments(t *testing.T) {
+	const initial = `version: 1
+hosts:
+  - name: demo
+    forwards:
+      # keep remote
+      - type: remote
+        listen: 9000 # backend
+        target: localhost:80
+      - type: local
+        listen: 7000 # deleted
+        target: localhost:81
+      - {type: dynamic, listen: 1080}
+      - type: local
+        listen: 7100 # edited
+        target: localhost:82
+      - {type: local, listen: 7200, target: localhost:83} # unchanged
+`
+	p, path := editorTestPrompt(t, initial)
+	answerKeys(p, "e", "f5", "enter", "ctrl+d", "ctrl+r", "ctrl+r", "ctrl+u", "7111", "ctrl+s")
+	// Reopen before saving, then insert a rule between the two surviving local rules.
+	answerKeys(p, "enter", "ctrl+r")
+	p.Update(tea.PasteMsg{Content: "7150 localhost:85\n"})
+	answerKeys(p, "ctrl+s", "ctrl+s")
+	require.Nil(t, p.editor, p.notice)
+	require.Equal(t, []yamlForward{
+		{Type: "remote", Listen: "9000", Target: "localhost:80"},
+		{Type: "dynamic", Listen: "1080"},
+		{Type: "local", Listen: "7111", Target: "localhost:82"},
+		{Type: "local", Listen: "7150", Target: "localhost:85"},
+		{Type: "local", Listen: "7200", Target: "localhost:83"},
+	}, p.config.config.hosts[0].Options.Forwards)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "# deleted")
+	for _, text := range []string{"# keep remote", "9000 # backend", `"7111" # edited`, "# unchanged"} {
+		require.Contains(t, string(data), text)
+	}
 }
 
 func TestPromptForwardEditorFitsTerminalAndRetainsCaret(t *testing.T) {

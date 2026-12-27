@@ -100,7 +100,7 @@ func forwardInput(reader io.Reader, writer io.WriteCloser, win bool, escapeChar 
 				buf = bytes.ReplaceAll(buf, []byte("\r\n"), []byte("\n"))
 			}
 			if err := writeAll(writer, buf); err != nil {
-				if !sshConn.closed.Load() {
+				if !sshConn.closed.Load() && !isClosedError(err) {
 					warning("wrap input write failed: %v", err)
 				}
 				return

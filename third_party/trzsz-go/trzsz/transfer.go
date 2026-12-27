@@ -26,6 +26,7 @@ package trzsz
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"encoding/json"
 	"fmt"
@@ -93,6 +94,7 @@ type trzszTransfer struct {
 	pauseBeginTime   atomic.Int64
 	resumeBeginTime  atomic.Pointer[time.Time]
 	lastInputTime    atomic.Int64
+	chunkTimeMu      sync.Mutex
 	cleanTimeout     time.Duration
 	lastChunkTimeArr [kLastChunkTimeCount]time.Duration
 	lastChunkTimeIdx int
@@ -100,7 +102,6 @@ type trzszTransfer struct {
 	fileNameMap      map[int]string
 	windowsProtocol  bool
 	flushInTime      bool
-	bufInitWG        sync.WaitGroup
 	bufInitPhase     atomic.Bool
 	bufferSize       atomic.Int64
 	savedSteps       atomic.Int64
@@ -108,7 +109,9 @@ type trzszTransfer struct {
 	trzszFilter      *TrzszFilter
 	createdFiles     []string
 	receiveRoot      *os.Root
-	tunnelConnected  bool
+	tunnelConnected  atomic.Bool
+	tunnelCtx        context.Context
+	tunnelCancel     context.CancelFunc
 	tunnelConn       atomic.Pointer[net.Conn]
 	tunnelInitWG     sync.WaitGroup
 	bgChan           chan struct{}
@@ -137,6 +140,7 @@ func newTransfer(writer io.Writer, stdinState *term.State) *trzszTransfer {
 		},
 		bgChan: make(chan struct{}, 1),
 	}
+	t.tunnelCtx, t.tunnelCancel = context.WithCancel(context.Background())
 	t.bufInitPhase.Store(true)
 	t.bufferSize.Store(10240)
 	return t
@@ -152,9 +156,39 @@ func getHelloConstant(uniqueID string, port int) (string, string) {
 	return clientHello, serverHello
 }
 
-func (t *trzszTransfer) acceptOnTunnel(listener net.Listener, uniqueID string, port int) {
+// SSH channels may not support deadlines and may wait for the peer to
+// acknowledge Close. Bound the handshake independently of the underlying read.
+func exchangeTunnelHello(ctx context.Context, conn net.Conn, send, expect string, client bool) bool {
+	read := func() bool {
+		buf := make([]byte, len(expect))
+		_, err := io.ReadFull(conn, buf)
+		return err == nil && string(buf) == expect
+	}
+	write := func() bool { return writeAll(conn, []byte(send)) == nil }
+	result := make(chan bool, 1)
 	go func() {
-		defer func() { _ = listener.Close() }()
+		if client {
+			result <- write() && read()
+		} else {
+			result <- read() && write()
+		}
+	}()
+	select {
+	case ok := <-result:
+		if ok && ctx.Err() == nil {
+			return true
+		}
+	case <-ctx.Done():
+	}
+	_ = conn.Close()
+	return false
+}
+
+func (t *trzszTransfer) acceptOnTunnel(listener net.Listener, uniqueID string, port int) {
+	t.tunnelInitWG.Go(func() {
+		stop := context.AfterFunc(t.tunnelCtx, func() { _ = listener.Close() })
+		defer stop()
+		defer listener.Close()
 		clientHello, serverHello := getHelloConstant(uniqueID, port)
 		for {
 			conn, err := listener.Accept()
@@ -165,73 +199,63 @@ func (t *trzszTransfer) acceptOnTunnel(listener net.Listener, uniqueID string, p
 				_ = conn.Close()
 				return
 			}
-			go func(conn net.Conn) {
-				buf := make([]byte, 100)
-				n, err := conn.Read(buf)
-				if err != nil || string(buf[:n]) != clientHello {
+			t.tunnelInitWG.Go(func() {
+				ctx, cancel := context.WithTimeout(t.tunnelCtx, time.Second)
+				defer cancel()
+				if !exchangeTunnelHello(ctx, conn, serverHello, clientHello, false) {
+					return
+				}
+				if !t.tunnelConn.CompareAndSwap(nil, &conn) {
 					_ = conn.Close()
 					return
 				}
-				if _, err := conn.Write([]byte(serverHello)); err != nil {
-					_ = conn.Close()
-					return
-				}
-				if t.tunnelConn.CompareAndSwap(nil, &conn) {
-					wrapTransferInput(t, conn, true)
-					_ = listener.Close()
-				}
-			}(conn)
+				wrapTransferInput(t, conn, true)
+				_ = listener.Close()
+			})
 		}
-	}()
+	})
 }
 
 func (t *trzszTransfer) connectToTunnel(connector func(int) net.Conn, uniqueID string, port int) {
 	t.tunnelInitWG.Go(func() {
-		timeout := false
-		connChan := make(chan net.Conn, 1)
+		ctx, cancel := context.WithTimeout(t.tunnelCtx, time.Second)
+		defer cancel()
+
+		// The connector has no cancellation parameter. An unbuffered handoff
+		// keeps ownership with it until this goroutine accepts the connection.
+		connChan := make(chan net.Conn)
 		go func() {
-			defer close(connChan)
 			conn := connector(port)
-			if conn == nil {
-				connChan <- nil
-				return
+			select {
+			case connChan <- conn:
+			case <-ctx.Done():
+				if conn != nil {
+					_ = conn.Close()
+				}
 			}
-			if timeout {
-				_ = conn.Close()
-				connChan <- nil
-				return
-			}
-			clientHello, serverHello := getHelloConstant(uniqueID, port)
-			if _, err := conn.Write([]byte(clientHello)); err != nil || timeout {
-				_ = conn.Close()
-				connChan <- nil
-				return
-			}
-			buf := make([]byte, 100)
-			n, err := conn.Read(buf)
-			if err != nil || string(buf[:n]) != serverHello || timeout {
-				_ = conn.Close()
-				connChan <- nil
-				return
-			}
-			connChan <- conn
 		}()
 
 		select {
+		case <-ctx.Done():
+			return
 		case conn := <-connChan:
-			if conn != nil {
-				t.tunnelConn.Store(&conn)
-				wrapTransferInput(t, conn, true)
-				t.writer = conn
-				t.tunnelConnected = true
+			if conn == nil {
+				return
 			}
-		case <-time.After(time.Second):
-			timeout = true
+			clientHello, serverHello := getHelloConstant(uniqueID, port)
+			if !exchangeTunnelHello(ctx, conn, clientHello, serverHello, true) {
+				return
+			}
+			t.tunnelConn.Store(&conn)
+			t.tunnelConnected.Store(true)
+			wrapTransferInput(t, conn, true)
 		}
 	})
 }
 
 func (t *trzszTransfer) cleanup() {
+	t.tunnelCancel()
+	t.tunnelInitWG.Wait()
 	if t.receiveRoot != nil {
 		_ = t.receiveRoot.Close()
 	}
@@ -266,7 +290,7 @@ func (t *trzszTransfer) addReceivedData(buf []byte, tunnel bool) {
 		return
 	}
 
-	if t.tunnelConnected && !tunnel {
+	if t.tunnelConnected.Load() && !tunnel {
 		t.writeTraceLog(buf, "ignout")
 		return
 	}
@@ -279,13 +303,14 @@ func (t *trzszTransfer) addReceivedData(buf []byte, tunnel bool) {
 }
 
 func (t *trzszTransfer) stopTransferringFiles(stopAndDelete bool) {
-	if !t.stopped.CompareAndSwap(false, true) {
+	t.chunkTimeMu.Lock()
+	defer t.chunkTimeMu.Unlock()
+	if t.stopped.Load() {
 		return
 	}
 	t.stopAndDelete.Store(stopAndDelete)
-	t.buffer.stopBuffer()
 
-	if !t.tunnelConnected {
+	if !t.tunnelConnected.Load() {
 		maxChunkTime := time.Duration(0)
 		for _, chunkTime := range t.lastChunkTimeArr {
 			if chunkTime > maxChunkTime {
@@ -299,6 +324,14 @@ func (t *trzszTransfer) stopTransferringFiles(stopAndDelete bool) {
 		}
 		t.cleanTimeout = max(waitTime, 500*time.Millisecond)
 	}
+	t.stopped.Store(true)
+	t.buffer.stopBuffer()
+}
+
+func (t *trzszTransfer) getCleanTimeout() time.Duration {
+	t.chunkTimeMu.Lock()
+	defer t.chunkTimeMu.Unlock()
+	return t.cleanTimeout
 }
 
 func (t *trzszTransfer) pauseTransferringFiles() {
@@ -328,6 +361,8 @@ func (t *trzszTransfer) checkStop() error {
 }
 
 func (t *trzszTransfer) setLastChunkTime(chunkTime time.Duration) {
+	t.chunkTimeMu.Lock()
+	defer t.chunkTimeMu.Unlock()
 	t.lastChunkTimeArr[t.lastChunkTimeIdx] = chunkTime
 	t.lastChunkTimeIdx++
 	if t.lastChunkTimeIdx >= kLastChunkTimeCount {
@@ -349,11 +384,14 @@ func (t *trzszTransfer) cleanInput(timeoutDuration time.Duration) {
 }
 
 func (t *trzszTransfer) writeAll(buf []byte) error {
-	if !t.tunnelConnected && len(t.tmuxPaneID) > 0 {
+	writer := t.writer
+	if t.tunnelConnected.Load() {
+		writer = *t.tunnelConn.Load()
+	} else if len(t.tmuxPaneID) > 0 {
 		return t.tmuxccWriteAll(buf)
 	}
 	t.writeTraceLog(buf, "tosvr")
-	return writeAll(t.writer, buf)
+	return writeAll(writer, buf)
 }
 
 func (t *trzszTransfer) sendLine(typ string, buf string) error {
@@ -389,7 +427,7 @@ func (t *trzszTransfer) recvLine(expectType string, mayHasJunk bool, timeout <-c
 		return nil, err
 	}
 
-	if !t.tunnelConnected && (isWindowsEnvironment() || t.windowsProtocol) {
+	if !t.tunnelConnected.Load() && (isWindowsEnvironment() || t.windowsProtocol) {
 		line, err := t.buffer.readLineOnWindows(timeout)
 		if err != nil {
 			if e := t.checkStop(); e != nil {
@@ -409,7 +447,7 @@ func (t *trzszTransfer) recvLine(expectType string, mayHasJunk bool, timeout <-c
 		return line, nil
 	}
 
-	if t.tunnelConnected {
+	if t.tunnelConnected.Load() {
 		mayHasJunk = false
 	} else if t.transferConfig.TmuxOutputJunk {
 		mayHasJunk = true
@@ -585,7 +623,7 @@ func (t *trzszTransfer) sendAction(confirm bool, serverVersion *trzszVersion, re
 	}
 
 	t.tunnelInitWG.Wait()
-	if t.tunnelConnected {
+	if t.tunnelConnected.Load() {
 		action.TunnelConnected = true
 		action.SupportFork = true
 	}
@@ -593,10 +631,10 @@ func (t *trzszTransfer) sendAction(confirm bool, serverVersion *trzszVersion, re
 	if len(t.tmuxPaneID) > 0 {
 		action.TmuxIntegration = true
 	}
-	if !t.tunnelConnected && len(t.tmuxPaneID) > 0 {
+	if !t.tunnelConnected.Load() && len(t.tmuxPaneID) > 0 {
 		action.SupportBinary = false
 	}
-	if !t.tunnelConnected && (isWindowsEnvironment() || remoteIsWindows) {
+	if !t.tunnelConnected.Load() && (isWindowsEnvironment() || remoteIsWindows) {
 		action.Newline = "!\n"
 		action.SupportBinary = false
 	}
@@ -611,7 +649,7 @@ func (t *trzszTransfer) sendAction(confirm bool, serverVersion *trzszVersion, re
 	if err := t.sendString("ACT", string(actStr)); err != nil {
 		return err
 	}
-	if t.tunnelConnected {
+	if t.tunnelConnected.Load() {
 		t.transferConfig.Newline = "\n"
 	}
 	return nil
@@ -630,12 +668,10 @@ func (t *trzszTransfer) recvAction() (*transferAction, error) {
 		return nil, err
 	}
 	if action.TunnelConnected {
-		t.tunnelConnected = true
-		if conn := t.tunnelConn.Load(); conn != nil {
-			t.writer = *conn
-		} else {
+		if t.tunnelConn.Load() == nil {
 			return nil, simpleTrzszError("The tunnel connection is nil")
 		}
+		t.tunnelConnected.Store(true)
 	}
 	t.transferConfig.Newline = action.Newline
 	return action, nil
@@ -767,7 +803,7 @@ func (t *trzszTransfer) deleteCreatedFiles() []string {
 }
 
 func (t *trzszTransfer) clientError(err error) {
-	t.cleanInput(t.cleanTimeout)
+	t.cleanInput(t.getCleanTimeout())
 	t.tunnelInitWG.Wait()
 
 	trace := true
@@ -794,7 +830,7 @@ func (t *trzszTransfer) clientError(err error) {
 }
 
 func (t *trzszTransfer) serverError(err error) {
-	t.cleanInput(t.cleanTimeout)
+	t.cleanInput(t.getCleanTimeout())
 
 	trace := true
 	if e, ok := err.(*trzszError); ok {
@@ -1323,13 +1359,13 @@ func (t *trzszTransfer) recvFiles(path string, progress progressCallback) ([]str
 			continue
 		}
 
-		defer func() { _ = file.Close() }()
-
 		size, err := t.recvFileSize(progress)
 		if err != nil {
+			_ = file.Close()
 			return nil, err
 		}
 
+		// Both data receivers close the file before the next one is opened.
 		var digest []byte
 		if t.transferConfig.Protocol >= kProtocolVersion2 {
 			digest, err = t.recvFileDataV2(file, size, progress)

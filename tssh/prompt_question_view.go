@@ -93,12 +93,13 @@ func (p *sshPrompt) questionPickerView() tea.View {
 	width, height := max(1, p.width), max(1, p.height)
 	list, preview, size := p.questionPreview()
 	status, hint, keys := p.questionFeedback()
-	end := min(len(preview), d.offset+size)
+	offset := min(d.offset, max(0, len(preview)-size))
+	end := min(len(preview), offset+size)
 	var lines []string
 	if width < 24 || height < 10 {
 		lines = []string{status}
 		if !d.clearing && !d.confirming {
-			lines = append(lines, preview[d.offset:end]...)
+			lines = append(lines, preview[offset:end]...)
 		}
 		lines = append(lines, keys, hint)
 	} else {
@@ -134,10 +135,10 @@ func (p *sshPrompt) questionPickerView() tea.View {
 			} else {
 				title := "提示原文"
 				if len(preview) > size {
-					title += fmt.Sprintf("  %d–%d/%d  PgUp/PgDn", d.offset+1, end, len(preview))
+					title += fmt.Sprintf("  %d–%d/%d  PgUp/PgDn", offset+1, end, len(preview))
 				}
 				body = append(body, editorSection(title, w))
-				body = append(body, preview[d.offset:end]...)
+				body = append(body, preview[offset:end]...)
 			}
 		} else {
 			body = append(body, "没有可导入的提示原文。")

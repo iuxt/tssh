@@ -311,3 +311,39 @@ func TestReplaceKnownHostFollowsSymlink(t *testing.T) {
 	remote := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 22}
 	assert.NoError(t, db.HostKeyCallback()("changed-host:22", remote, newKey))
 }
+
+func TestConcurrentFirstConnectionsShareKnownHostEntry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	args := &sshArgs{
+		library:     &loginResources{config: &tsshConfig{}},
+		Destination: "target", quiet: true,
+		Option: sshOption{options: map[string][]string{
+			"userknownhostsfile": {path}, "globalknownhostsfile": {"none"},
+			"stricthostkeychecking": {"accept-new"},
+		}},
+	}
+	const addr = "target:2222"
+	remote := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 2222}
+	key := testPublicKey(t)
+
+	// All connections take their snapshots before the first write.
+	callbacks := make([]ssh.HostKeyCallback, 17)
+	for i := range callbacks {
+		cb, _, err := getHostKeyCallback(&sshParam{args: args, addr: addr})
+		require.NoError(t, err)
+		callbacks[i] = cb
+	}
+	results := make(chan error, len(callbacks)-1)
+	for _, cb := range callbacks[1:] {
+		go func() { results <- cb(addr, remote, key) }()
+	}
+	for range callbacks[1:] {
+		assert.NoError(t, <-results)
+	}
+
+	// The stale callback must not append a conflicting second entry.
+	require.Error(t, callbacks[0](addr, remote, testPublicKey(t)))
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, knownhosts.Line([]string{addr}, key)+"\n", string(content))
+}

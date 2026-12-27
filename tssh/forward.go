@@ -385,33 +385,7 @@ func sshPortForward(sshConn *sshConnection) error {
 }
 
 func forwardChannel(channel ssh.Channel, conn net.Conn) {
-	var wg sync.WaitGroup
-
-	wg.Go(func() {
-		_, _ = io.Copy(conn, channel)
-
-		if cw, ok := conn.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
-		}
-
-		if cr, ok := channel.(interface{ CloseRead() error }); ok {
-			_ = cr.CloseRead()
-		}
-	})
-
-	wg.Go(func() {
-		_, _ = io.Copy(channel, conn)
-
-		_ = channel.CloseWrite()
-
-		if cr, ok := conn.(interface{ CloseRead() error }); ok {
-			_ = cr.CloseRead()
-		}
-	})
-
-	wg.Wait()
-	_ = conn.Close()
-	_ = channel.Close()
+	tcpForward(conn, channel)
 }
 
 func subsystemForward(client SshClient, name string) (int, error) {

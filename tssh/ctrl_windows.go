@@ -28,8 +28,6 @@ import (
 	"strings"
 )
 
-const kOpenSSH = "ssh.exe"
-
 func connectViaControl(param *sshParam) *sshClientWrapper {
 	ctrlMaster := getOptionConfig(param.args, "ControlMaster")
 	ctrlPath := getOptionConfig(param.args, "ControlPath")

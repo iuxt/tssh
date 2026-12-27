@@ -110,7 +110,12 @@ func setupTransferFilter(sshConn *sshConnection) error {
 	sshConn.serverIn, sshConn.serverOut = writerIn, readerOut
 
 	// reset terminal and close on exit
-	addOnExitFunc(func() { trzszFilter.ResetTerminal(); trzszFilter.Close() })
+	addOnExitFunc(func() {
+		trzszFilter.ResetTerminal()
+		trzszFilter.Close()
+		// The local terminal reader can outlive the SSH session.
+		_ = writerIn.Close()
+	})
 
 	// reset terminal size on resize
 	onTerminalResize(func(width, height int) {

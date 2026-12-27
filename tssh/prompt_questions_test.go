@@ -245,6 +245,25 @@ func TestQuestionPickerTargetBeforeSave(t *testing.T) {
 	require.Equal(t, "code: ", p.config.config.hosts[0].Options.Credentials.Answers[0].Question)
 }
 
+func TestQuestionPickerResizeInAnswerEditor(t *testing.T) {
+	for _, height := range []int{8, 30} {
+		p, _ := questionTestPrompt(t, sampleQuestionsConfig, "START"+strings.Repeat("A", 800))
+		p.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
+		pressPrompt(p, "f7")
+		for range 8 {
+			pressPrompt(p, "pgdown")
+		}
+		require.Equal(t, 8, p.picker.offset)
+		pressPrompt(p, "enter")
+		require.NotNil(t, p.editor.answerEditor)
+		p.Update(tea.WindowSizeMsg{Width: 160, Height: height})
+		pressPrompt(p, "esc")
+		require.Nil(t, p.editor)
+		require.NotNil(t, p.picker)
+		require.Contains(t, ansi.Strip(p.View().Content), "START")
+	}
+}
+
 func TestQuestionPickerLayoutAndConflicts(t *testing.T) {
 	p, _ := questionTestPrompt(t, `version: 1
 hosts:

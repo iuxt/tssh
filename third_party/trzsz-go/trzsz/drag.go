@@ -268,7 +268,6 @@ func detectDragFilesOnWindows(buf []byte, dragInfo *dragFilesInfo) {
 		dragInfo.prefix = true
 		idx += inc
 	}
-	return
 }
 
 func nextWinPath(buf []byte) (string, int, bool) {
@@ -312,7 +311,6 @@ func detectDragFilesOnMSYS(buf []byte, dragInfo *dragFilesInfo) {
 		}
 		dragInfo.prefix = true
 	}
-	return
 }
 
 func detectDragFilesOnCygwin(buf []byte, dragInfo *dragFilesInfo) {
@@ -331,7 +329,6 @@ func detectDragFilesOnCygwin(buf []byte, dragInfo *dragFilesInfo) {
 		}
 		dragInfo.prefix = true
 	}
-	return
 }
 
 func unixPathToWinPath(buf string) string {
@@ -356,5 +353,4 @@ func detectDragFilesWithCygpath(cygpath string, buf []byte, dragInfo *dragFilesI
 		}
 		dragInfo.prefix = true
 	}
-	return
 }

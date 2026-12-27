@@ -98,6 +98,21 @@ func pressPrompt(p *sshPrompt, key string) tea.Cmd {
 	return cmd
 }
 
+func TestPromptDetailCacheBounded(t *testing.T) {
+	hosts := make([]*sshHost, maxCachedHostDetails+2)
+	for i := range hosts {
+		hosts[i] = &sshHost{Alias: fmt.Sprintf("host-%d", i)}
+	}
+	p := newSSHPrompt(hosts, "")
+	for i, host := range hosts {
+		p.cursor = i
+		require.Contains(t, strings.Join(p.detailLines(), "\n"), host.Alias)
+		require.LessOrEqual(t, len(p.detailCache), maxCachedHostDetails)
+	}
+	p.cursor = 0
+	require.Contains(t, strings.Join(p.detailLines(), "\n"), hosts[0].Alias)
+}
+
 func TestPromptOnlyConfirmsWithEnter(t *testing.T) {
 	p := newSSHPrompt(promptTestHosts(), "")
 	for _, key := range []string{"p", "P", "t", "T", "w", "W", "ctrl+p", "ctrl+t", "ctrl+w"} {
