@@ -14,6 +14,7 @@ import (
 type hostAnswer struct {
 	yamlAnswer
 	original int // 1-based, zero for new or copied rules
+	source   *questionSource
 }
 
 func hostAnswers(src []yamlAnswer) []hostAnswer {
@@ -22,7 +23,7 @@ func hostAnswers(src []yamlAnswer) []hostAnswer {
 	}
 	out := make([]hostAnswer, len(src))
 	for i, r := range src {
-		out[i] = hostAnswer{r, i + 1}
+		out[i] = hostAnswer{yamlAnswer: r, original: i + 1}
 	}
 	return out
 }
@@ -160,9 +161,20 @@ func newAnswerRule(h hostAnswer) answerRule {
 	return r
 }
 
+func newAnswerRules(src []hostAnswer) []answerRule {
+	rules := make([]answerRule, len(src))
+	for i, h := range src {
+		rules[i] = newAnswerRule(h)
+	}
+	return rules
+}
+
 func (r answerRule) result() hostAnswer {
 	if !r.byText {
 		r.Question = ""
+	}
+	if r.source != nil && r.Question != r.source.text {
+		r.source = nil
 	}
 	if r.method != answerMultiple {
 		for i, v := range r.values() {
@@ -192,16 +204,19 @@ type answerRulesEditor struct {
 	inherited              bool
 	deleting               bool
 	err                    string
+	notice                 string
 }
 
 func (e *hostConfigEditor) openAnswerEditor(add bool) {
+	if e.captured != nil && !e.matchesCapture(e.captured) {
+		e.captured = nil
+	}
 	src, _ := e.effectiveAnswers()
-	a := &answerRulesEditor{inherited: e.answers == nil && src != nil}
-	for _, h := range src {
-		if a.inherited {
-			h.original = 0
+	a := &answerRulesEditor{rules: newAnswerRules(src), inherited: e.answers == nil && src != nil}
+	if a.inherited {
+		for i := range a.rules {
+			a.rules[i].original = 0
 		}
-		a.rules = append(a.rules, newAnswerRule(h))
 	}
 	if len(src) == 0 || add {
 		a.add()
@@ -339,7 +354,7 @@ func (p *sshPrompt) updateAnswerEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if a.deleting || msg.Mod != 0 || !p.mouseInView(msg.X, msg.Y) || promptMouseMode() == tea.MouseModeNone {
 			break
 		}
-		a.err = ""
+		a.err, a.notice = "", ""
 		switch msg.Button {
 		case tea.MouseWheelUp:
 			a.edit("pgup", "")
@@ -348,11 +363,11 @@ func (p *sshPrompt) updateAnswerEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.PasteMsg:
 		if !a.deleting {
-			a.err = ""
+			a.err, a.notice = "", ""
 			a.insert(msg.Content)
 		}
 	case tea.KeyPressMsg:
-		a.err = ""
+		a.err, a.notice = "", ""
 		key := msg.String()
 		if key == "ctrl+c" || key == "ctrl+q" {
 			p.quit = true
@@ -382,6 +397,11 @@ func (p *sshPrompt) updateAnswerEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "ctrl+n":
 			a.add()
+		case "f7":
+			if e.captured == nil {
+				return p.captureQuestions()
+			}
+			p.pickCapturedQuestions()
 		default:
 			a.edit(key, msg.Text)
 		}

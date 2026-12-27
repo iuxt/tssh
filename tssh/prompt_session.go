@@ -5,15 +5,19 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/term"
 )
 
 // Only foreground sessions selected in the TUI have a pair of private pipes.
 // The SSH child must wait for an acknowledgement before touching the terminal:
 // the prompt still owns the alternate screen, raw mode and stdin reader.
 const promptSessionArg = "--tssh-prompt-session"
+const promptCaptureArg = "--tssh-prompt-capture"
 
 type sessionEvent struct {
 	Target    string          `json:",omitempty"`
@@ -26,6 +30,7 @@ type promptSession struct {
 	cmd         *exec.Cmd
 	status, ack *os.File
 	decoder     *json.Decoder
+	capture     bool
 }
 
 func startPromptSession(cmd *exec.Cmd) (*promptSession, error) {
@@ -43,6 +48,21 @@ func startPromptSession(cmd *exec.Cmd) (*promptSession, error) {
 	s := &promptSession{cmd: cmd, status: status, ack: ack, decoder: json.NewDecoder(status)}
 	if err := startWithSessionPipes(cmd, report, ready); err != nil {
 		s.close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// The draft can contain secrets. Send it only over the private parent-to-child
+// pipe, before the child can request the terminal or start any helpers.
+func startCaptureSession(cmd *exec.Cmd, content []byte) (*promptSession, error) {
+	s, err := startPromptSession(cmd)
+	if err != nil {
+		return nil, err
+	}
+	s.capture = true
+	if err := writeMessage(s.ack, content); err != nil {
+		s.cancel()
 		return nil, err
 	}
 	return s, nil
@@ -75,6 +95,17 @@ func (s *promptSession) read() sessionEvent {
 // prompt can precede a login failure, so keep listening for a final error.
 func (s *promptSession) resume() (int, bool, sessionEvent, error) {
 	defer s.close()
+	// Register before granting terminal access so even the first prompt
+	// can be interrupted without losing the editor.
+	signals := sessionSignals()
+	defer signal.Stop(signals)
+	if s.capture && isTerminal {
+		// Ctrl+C can kill a child inside ReadPassword before it restores echo.
+		fd := int(os.Stdin.Fd())
+		if state, err := term.GetState(fd); err == nil {
+			defer term.Restore(fd, state)
+		}
+	}
 	if _, err := s.ack.Write([]byte{1}); err != nil {
 		_ = s.cmd.Wait()
 		return kExitCodeLoginFailed, false, sessionEvent{Failure: "SSH 进程未能接管终端"}, nil
@@ -87,7 +118,7 @@ func (s *promptSession) resume() (int, bool, sessionEvent, error) {
 		}
 		final <- event
 	}()
-	code, interrupted, err := waitSessionProcess(s.cmd)
+	code, interrupted, err := waitSessionProcess(s.cmd, signals, s.capture)
 	return code, interrupted, <-final, err
 }
 
@@ -105,6 +136,23 @@ type sessionTerminal struct {
 }
 
 var childTerminal *sessionTerminal
+
+func openSessionPipes(capture bool) (*sessionTerminal, []byte, error) {
+	report, ready, err := openSessionFiles()
+	if err != nil {
+		return nil, nil, err
+	}
+	var draft []byte
+	if capture {
+		draft, err = readMessage(ready)
+		if err != nil {
+			report.Close()
+			ready.Close()
+			return nil, nil, err
+		}
+	}
+	return newSessionTerminal(report, ready), draft, nil
+}
 
 func newSessionTerminal(report, ready *os.File) *sessionTerminal {
 	t := &sessionTerminal{report: report, granted: make(chan struct{})}

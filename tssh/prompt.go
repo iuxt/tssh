@@ -61,6 +61,7 @@ type sshPrompt struct {
 	search, showShortcuts bool
 	selected              *sshHost
 	startSession          func(string) (*promptSession, error)
+	startCapture          func(string, []byte) (*promptSession, error)
 	connection            *connectionDialog
 	questions             *loginQuestions
 	picker                *questionPicker
@@ -188,11 +189,11 @@ func (p *sshPrompt) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if p.deleteDialog != nil {
 		return p.updateDeleteDialog(msg)
 	}
+	if p.pickingQuestions() {
+		return p.updateQuestionPicker(msg)
+	}
 	if p.editor != nil {
 		return p.updateEditor(msg)
-	}
-	if p.picker != nil {
-		return p.updateQuestionPicker(msg)
 	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:

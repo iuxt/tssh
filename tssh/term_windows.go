@@ -361,14 +361,14 @@ func startWithSessionPipes(cmd *exec.Cmd, report, ready *os.File) error {
 	return cmd.Start()
 }
 
-func openSessionPipes() (*sessionTerminal, error) {
+func openSessionFiles() (*os.File, *os.File, error) {
 	var report, ready uintptr
 	_, err := fmt.Sscanf(os.Getenv("TSSH_SESSION_PIPES"), "%d,%d", &report, &ready)
 	_ = os.Unsetenv("TSSH_SESSION_PIPES")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	syscall.CloseOnExec(syscall.Handle(report))
 	syscall.CloseOnExec(syscall.Handle(ready))
-	return newSessionTerminal(os.NewFile(report, "report"), os.NewFile(ready, "ready")), nil
+	return os.NewFile(report, "report"), os.NewFile(ready, "ready"), nil
 }

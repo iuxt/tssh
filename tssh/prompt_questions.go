@@ -23,6 +23,13 @@ type loginQuestions struct {
 	Skipped                 int
 }
 
+// Retain the binding for each imported rule, even after clearing the picker
+// or trying another login. Do not keep the other questions alive.
+type questionSource struct {
+	text   string
+	target loginQuestions
+}
+
 const (
 	maxLoginQuestions = 16
 	maxQuestionBytes  = 1024
@@ -114,21 +121,26 @@ func (p *sshPrompt) questionStatus() string {
 }
 
 type questionMatch struct {
-	rule       int // zero if no exact match, -1 for conflicting rules
-	positional bool
-	method     string
+	rule        int // zero if no exact match, -1 for conflicting rules
+	positional  bool
+	otherTarget bool
+	method      string
 }
 
-func matchQuestion(item loginQuestion, rules []hostAnswer) questionMatch {
+func (q *loginQuestions) matchQuestion(item loginQuestion, rules []answerRule) questionMatch {
 	var m questionMatch
-	for i, h := range rules {
-		if h.Question == item.Text {
+	for i, r := range rules {
+		if r.byText && r.Question == item.Text {
 			if m.rule != 0 {
 				return questionMatch{rule: -1}
 			}
 			m.rule = i + 1
-			m.method = answerMethods[newAnswerRule(h).method].name
-		} else if i+1 == item.Index && h.Question == "" && h.yamlAnswer != (yamlAnswer{}) {
+			m.method = answerMethods[r.method].name
+			if src := r.result().source; src != nil {
+				old := src.target
+				m.otherTarget = old.Path != q.Path || old.Alias != q.Alias || old.User != q.User || old.Addr != q.Addr
+			}
+		} else if i+1 == item.Index && !r.byText && r.result().yamlAnswer != (yamlAnswer{}) {
 			m.positional = true
 		}
 	}
@@ -136,10 +148,18 @@ func matchQuestion(item loginQuestion, rules []hostAnswer) questionMatch {
 }
 
 type questionPicker struct {
+	questions            *loginQuestions
+	fromEditor           bool
 	selected, offset     int
 	matches              []questionMatch
 	clearing, confirming bool
 	err                  string
+}
+
+// A list import opens the editor above the picker. A trial login opens
+// the picker above the existing editor, preserving its unfinished rules.
+func (p *sshPrompt) pickingQuestions() bool {
+	return p.picker != nil && (p.editor == nil || p.picker.fromEditor)
 }
 
 func (p *sshPrompt) openQuestionPicker() {
@@ -150,19 +170,23 @@ func (p *sshPrompt) openQuestionPicker() {
 		return
 	}
 	host := idx.hosts[i]
-	rules, _ := effectiveHostAnswers(hostAnswers(host.Options.Credentials.Answers), idx.profileAnswers, host.Profile)
-	d := &questionPicker{}
+	answers, _ := effectiveHostAnswers(hostAnswers(host.Options.Credentials.Answers), idx.profileAnswers, host.Profile)
+	p.picker = newQuestionPicker(q, newAnswerRules(answers), false)
+}
+
+func newQuestionPicker(q *loginQuestions, rules []answerRule, fromEditor bool) *questionPicker {
+	d := &questionPicker{questions: q, fromEditor: fromEditor}
 	for _, item := range q.Items {
-		d.matches = append(d.matches, matchQuestion(item, rules))
+		d.matches = append(d.matches, q.matchQuestion(item, rules))
 	}
-	p.picker = d
+	return d
 }
 
 func (p *sshPrompt) importQuestion() {
 	d := p.picker
-	item, m := p.questions.Items[d.selected], d.matches[d.selected]
+	item, m := d.questions.Items[d.selected], d.matches[d.selected]
 	if m.rule < 0 {
-		d.err = "提示原文匹配多条规则，请先检查 YAML。"
+		d.err = "提示原文匹配多条规则，请先处理重复规则。"
 		return
 	}
 	if m.rule == 0 && m.positional && !d.confirming {
@@ -170,32 +194,46 @@ func (p *sshPrompt) importQuestion() {
 		return
 	}
 	d.confirming = false
-	p.openEditor(false)
-	if p.editor == nil {
-		d.err = p.notice
-		return
+	if d.fromEditor {
+		p.picker = nil
+	} else {
+		p.openEditor(false)
+		if p.editor == nil {
+			d.err = p.notice
+			return
+		}
+		e := p.editor
+		e.focusField(slices.IndexFunc(hostEditorFields, func(f hostEditorField) bool { return f.key == "Answers" }))
+		e.openAnswerEditor(false)
 	}
-	e := p.editor
-	e.focusField(slices.IndexFunc(hostEditorFields, func(f hostEditorField) bool { return f.key == "Answers" }))
-	e.openAnswerEditor(m.rule == 0)
-	a := e.answerEditor
+	a := p.editor.answerEditor
 	if m.rule > 0 {
 		a.selectField(m.rule-1, answerMethod)
+		if m.otherTarget {
+			a.notice = "该规则来自其他登录目标。按 Ctrl+D 删除，再按 F7 重新导入。"
+		}
 		return
+	}
+	// Reuse the blank row created on entry or by Ctrl+N. Never overwrite a
+	// partial answer or shift an existing rule's question number.
+	if len(a.rules) == 0 || a.rules[a.selected].hostAnswer != (hostAnswer{}) || a.rules[a.selected].method == answerManual {
+		a.add()
 	}
 	r := &a.rules[a.selected]
 	r.byText, r.Question = true, item.Text
-	e.importedQuestion = item.Text
+	target := *d.questions
+	target.Items = nil
+	r.source = &questionSource{text: item.Text, target: target}
 	a.selectField(a.selected, answerMethod)
 }
 
 func (p *sshPrompt) updateQuestionPicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 	d := p.picker
-	if !p.hasQuestions() {
+	if !d.fromEditor && !p.hasQuestions() {
 		p.picker, p.questions = nil, nil
 		return p, nil
 	}
-	n := len(p.questions.Items)
+	n := len(d.questions.Items)
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		p.width, p.height = max(1, msg.Width), max(1, msg.Height)
@@ -213,8 +251,14 @@ func (p *sshPrompt) updateQuestionPicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 				d.clearing, d.confirming = false, false
 			case "y", "Y":
 				if d.clearing {
-					p.picker, p.questions = nil, nil
-					p.notice = "已清除临时登录提示"
+					p.picker = nil
+					if d.fromEditor {
+						p.editor.captured = nil
+						p.editor.answerEditor.notice = "已清除临时登录提示"
+					} else {
+						p.questions = nil
+						p.notice = "已清除临时登录提示"
+					}
 				} else {
 					p.importQuestion()
 				}
@@ -226,6 +270,10 @@ func (p *sshPrompt) updateQuestionPicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.picker = nil
 		case "ctrl+u":
 			d.clearing = true
+		case "ctrl+r":
+			if d.fromEditor {
+				return p.captureQuestions()
+			}
 		case "enter":
 			if n != 0 {
 				p.importQuestion()

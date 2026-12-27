@@ -1,6 +1,7 @@
 package tssh
 
 import (
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -36,8 +37,11 @@ func (p *sshPrompt) connect() (tea.Model, tea.Cmd) {
 	if p.startSession == nil { // -f launches a detached process after selection.
 		return p, tea.Quit
 	}
+	return p.beginConnection(p.startSession(p.selected.Alias))
+}
+
+func (p *sshPrompt) beginConnection(session *promptSession, err error) (tea.Model, tea.Cmd) {
 	p.notice = ""
-	session, err := p.startSession(p.selected.Alias)
 	if err != nil {
 		p.connection = &connectionDialog{failure: err.Error()}
 		return p, nil
@@ -45,6 +49,22 @@ func (p *sshPrompt) connect() (tea.Model, tea.Cmd) {
 	d := &connectionDialog{session: session}
 	p.connection = d
 	return p, tea.Batch(d.tick(), d.next)
+}
+
+func (p *sshPrompt) finishConnection(dest string, code int, final sessionEvent) {
+	p.connection, p.selected, p.notice = nil, nil, ""
+	if p.editor != nil && code == kExitCodeSignalKill {
+		p.editor.answerEditor.notice = "已取消试登录。"
+	} else if final.Failure != "" {
+		p.connection = &connectionDialog{failure: final.Failure}
+	} else if p.editor != nil {
+		p.finishCapture(code, final.Questions)
+	} else {
+		p.rememberQuestions(final.Questions)
+		if code != 0 {
+			p.notice = fmt.Sprintf("%s 连接已结束（退出码 %d）", dest, code)
+		}
+	}
 }
 
 func (p *sshPrompt) cancelConnection() {
@@ -94,6 +114,10 @@ func (p *sshPrompt) updateConnection(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "ctrl+c", "ctrl+q":
 			p.cancelConnection()
+			if p.editor != nil && msg.String() == "ctrl+c" {
+				p.editor.answerEditor.notice = "已取消试登录。"
+				break
+			}
 			p.quit = true
 			return p, tea.Quit
 		}
@@ -129,12 +153,22 @@ func (p *sshPrompt) connectionRows(inner, available int) []string {
 		frames = []rune("|/-\\")
 	}
 	title, action := "正在连接", promptShortcut("Esc", "取消连接")
+	var name string
+	if p.editor != nil {
+		title = "正在试登录"
+		name = strings.TrimSpace(p.editor.values[0])
+	} else {
+		name = p.currentHost().Alias
+	}
 	if inner >= 10 {
 		title = promptColor(promptAccent, string(frames[d.frame%len(frames)])) + " " + promptColor("1", title)
 	}
-	alias := promptColor(promptAccent, truncatePromptMiddle(p.currentHost().Alias, inner))
+	alias := promptColor(promptAccent, truncatePromptMiddle(name, inner))
 	if d.failure != "" {
 		title, action = promptColor("1;31", "连接失败"), promptShortcut("Esc", "返回列表")
+		if p.editor != nil {
+			action = promptShortcut("Esc", "返回登录应答")
+		}
 	}
 	switch available {
 	case 1:
@@ -161,9 +195,11 @@ func (p *sshPrompt) connectionRows(inner, available int) []string {
 	if available == 3 {
 		return []string{title, alias, action}
 	}
-	target := p.promptTarget(inner)
+	target := ""
 	if d.target != "" {
 		target = truncatePromptMiddle(connectionText(d.target), inner)
+	} else if p.editor == nil {
+		target = p.promptTarget(inner)
 	}
 	if available < 7 {
 		return []string{title, alias, target, action}

@@ -83,6 +83,15 @@ func initUserConfig(configFile string) (err error) {
 }
 
 func newUserConfig(configFile string) (*tsshConfig, error) {
+	c, err := configLocation(configFile)
+	if err != nil {
+		return c, err
+	}
+	c.doLoadConfig()
+	return c, c.loadErr
+}
+
+func configLocation(configFile string) (*tsshConfig, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home, err = homedir.Dir()
@@ -97,11 +106,7 @@ func newUserConfig(configFile string) (*tsshConfig, error) {
 	if configFile != "" {
 		c.configPath = c.resolveHomeDir(configFile)
 	}
-	if err != nil {
-		return c, err
-	}
-	c.doLoadConfig()
-	return c, c.loadErr
+	return c, err
 }
 
 func (args *sshArgs) settings() *tsshConfig {

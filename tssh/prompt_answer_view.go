@@ -97,6 +97,8 @@ func (a *answerRulesEditor) hint() string {
 		return msg
 	case a.err != "":
 		return a.err
+	case a.notice != "":
+		return a.notice
 	case len(a.rules) == 0:
 		return "将写入 answers: []。恢复继承请回到认证页按 Ctrl+U。"
 	}
@@ -157,7 +159,7 @@ func (a *answerRulesEditor) formRows(width, height, side int) []string {
 			rows[height-3] = editorSection("匹配预览", width)
 			suffix := " → " + answerMethods[r.method].name
 			rows[height-2] = truncatePromptMiddle(r.matchLabel(a.selected), width-ansi.StringWidth(suffix)) + suffix
-			rows[height-1] = promptColor(promptMuted, "内容以明文保存到 YAML，编辑时不会执行命令。")
+			rows[height-1] = promptColor(promptMuted, "试登录时手动回答，认证后自动返回。应答内容以明文保存。")
 		}
 	}
 	start := max(0, min(a.selected-height/2, len(a.rules)-height))
@@ -189,7 +191,14 @@ func (a *answerRulesEditor) actions(width int) string {
 	return fitPromptActions(width, keys...)
 }
 
-func (a *answerRulesEditor) footer(width int) []string {
+func (e *hostConfigEditor) captureAction() string {
+	if e.captured != nil {
+		return promptShortcut("F7", "选提示")
+	}
+	return promptShortcut("F7", "试登录")
+}
+
+func (a *answerRulesEditor) footer(width int, capture string) []string {
 	lines := make([]string, editorFooterRows-1)
 	color := promptMuted
 	if a.err != "" || a.deleting {
@@ -202,7 +211,7 @@ func (a *answerRulesEditor) footer(width int) []string {
 		lines[i] = promptColor(color, s)
 	}
 	if !a.deleting {
-		keys := []string{promptShortcut("Ctrl+N", "新增")}
+		keys := []string{capture, promptShortcut("Ctrl+N", "新增")}
 		if len(a.rules) > 0 {
 			keys = append(keys, promptShortcut("Ctrl+D", "删除"))
 		}
@@ -215,7 +224,7 @@ func (a *answerRulesEditor) footer(width int) []string {
 	return lines
 }
 
-func (a *answerRulesEditor) compactRows(width, height int) []string {
+func (a *answerRulesEditor) compactRows(width, height int, capture string) []string {
 	if a.deleting {
 		return []string{a.hint(), a.actions(width)}
 	}
@@ -223,5 +232,5 @@ func (a *answerRulesEditor) compactRows(width, height int) []string {
 	if height >= 4 {
 		lines = slices.Insert(lines, 0, promptLineWithStatus("登录应答", a.counter(), width))
 	}
-	return append(lines, a.hint(), a.actions(width))
+	return append(lines, a.hint(), fitPromptActions(width, capture, a.actions(width-ansi.StringWidth(capture)-2)))
 }

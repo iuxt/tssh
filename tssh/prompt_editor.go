@@ -53,7 +53,7 @@ var hostEditorFields = []hostEditorField{
 	{key: "IdentityFile", label: "私钥路径", group: "认证", hint: "例如 ~/.ssh/id_ed25519；Ctrl+N 添加多把私钥", multi: true},
 	{key: "Password", label: "登录密码", group: "认证", hint: "保存为 enc_password；Ctrl+U 清除本机覆盖，恢复继承", secret: true},
 	{key: "PasswordCommand", label: "密码命令", group: "认证", hint: "连接时执行的外部密码命令；编辑时不会执行", secret: true},
-	{key: "Answers", label: "登录应答", group: "认证", hint: "SSH 键盘交互认证。Enter 管理规则，Ctrl+U 恢复继承", secret: true},
+	{key: "Answers", label: "登录应答", group: "认证", hint: "Enter 管理规则，进入后按 F7 试登录并选择提示。Ctrl+U 恢复继承", secret: true},
 	{key: "IdentitiesOnly", label: "仅指定密钥", group: "认证", hint: "yes / no；留空继承或使用默认值", choices: []string{"yes", "no"}},
 	{key: "PreferredAuthentications", label: "认证顺序", group: "认证", hint: "例如 publickey,keyboard-interactive,password"},
 	{key: "PasswordAuthentication", label: "密码认证", group: "认证", hint: "yes / no", choices: []string{"yes", "no"}},
@@ -99,7 +99,7 @@ type hostConfigEditor struct {
 	profileAnswers          map[string][]yamlAnswer
 	answers, initialAnswers []hostAnswer
 	answerEditor            *answerRulesEditor
-	importedQuestion        string
+	captured                *loginQuestions
 }
 
 func (p *sshPrompt) openEditor(create bool) {
@@ -476,9 +476,7 @@ func (p *sshPrompt) saveEditor() {
 		return
 	}
 	alias := strings.TrimSpace(e.values[0])
-	if e.importedQuestion != "" && slices.ContainsFunc(e.answers, func(h hostAnswer) bool {
-		return h.Question == e.importedQuestion
-	}) {
+	if slices.ContainsFunc(e.answers, func(h hostAnswer) bool { return h.source != nil }) {
 		// The form can change the effective target (including via a profile)
 		// after import. Check the proposed configuration before writing it.
 		index, err := parseConfig(content)
@@ -486,9 +484,12 @@ func (p *sshPrompt) saveEditor() {
 			e.err = "保存失败：" + err.Error()
 			return
 		}
-		if p.questions == nil || alias != p.questions.Alias || !p.questions.matches(&tsshConfig{configPath: e.document.configPath, config: index}) {
-			e.err = "登录目标已变更，请恢复目标或删除导入的提示。"
-			return
+		proposed := &tsshConfig{configPath: e.document.configPath, config: index}
+		for _, h := range e.answers {
+			if src := h.source; src != nil && (alias != src.target.Alias || !src.target.matches(proposed)) {
+				e.err = "登录目标已变更，请恢复目标或删除导入的提示。"
+				return
+			}
 		}
 	}
 	refreshed, err := e.document.save(content, p.config.home)
@@ -723,7 +724,7 @@ func (p *sshPrompt) editorView() tea.View {
 	var lines []string
 	switch {
 	case !p.editorFramed() && e.answerEditor != nil:
-		lines = e.answerEditor.compactRows(width, height)
+		lines = e.answerEditor.compactRows(width, height, e.captureAction())
 	case !p.editorFramed() && e.forward != nil:
 		lines = e.forward.compactRows(field, width, height)
 	case !p.editorFramed():
@@ -745,7 +746,7 @@ func (p *sshPrompt) editorView() tea.View {
 		if a := e.answerEditor; a != nil {
 			title += "  /  认证"
 			form = a.formRows(width-2, rows, side)
-			footer = a.footer(width)
+			footer = a.footer(width, e.captureAction())
 		} else if f := e.forward; f != nil {
 			title += "  /  " + field.group + "规则"
 			form = f.formRows(field, width-2, rows, side)

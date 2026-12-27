@@ -619,10 +619,12 @@ func checkProxyJump(path []string, next string) error {
 }
 
 func tcpLogin(param *sshParam, proxy *proxyJump) (*sshClientWrapper, error) {
-	// ssh multiplexing
-	if client := connectViaControl(param); client != nil {
-		param.control = true
-		return client, nil
+	// Capturing questions requires a fresh native authentication exchange.
+	if !param.args.captureLogin {
+		if client := connectViaControl(param); client != nil {
+			param.control = true
+			return client, nil
+		}
 	}
 
 	if isConfigYes(getOptionConfig(param.args, "Compression")) {
@@ -795,6 +797,9 @@ func sshConnect(args *sshArgs) (*sshConnection, error) {
 		// sshParam and never share this collector.
 		if args.selectedAlias {
 			param.questions = &loginQuestions{Path: args.settings().configPath, Alias: args.Destination, User: param.user, Addr: param.addr}
+			if args.captureLogin && !param.questions.matches(args.settings()) {
+				return nil, fmt.Errorf("实际登录目标与表单不一致，请检查用户、地址、端口和命令行参数")
+			}
 		}
 	}
 
@@ -802,9 +807,13 @@ func sshConnect(args *sshArgs) (*sshConnection, error) {
 	_ = setupLogLevel(args)
 
 	// parse cmd and tty
-	cmd, tty, err := parseCmdAndTTY(param)
-	if err != nil {
-		return nil, err
+	var cmd string
+	var tty bool
+	if !args.captureLogin {
+		cmd, tty, err = parseCmdAndTTY(param)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// ssh login
@@ -828,7 +837,7 @@ func sshConnect(args *sshArgs) (*sshConnection, error) {
 		// The peer can close before the caller invokes either Wait or Close.
 		go func() { _ = client.Wait() }()
 	}
-	if !param.control {
+	if !param.control && !args.captureLogin {
 		keepAlive(sshConn, client)
 	}
 

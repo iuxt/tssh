@@ -12,6 +12,8 @@ func (m questionMatch) label() string {
 	switch {
 	case m.rule < 0:
 		return "规则冲突"
+	case m.otherTarget:
+		return "原目标规则"
 	case m.rule > 0:
 		return "已配置"
 	case m.positional:
@@ -24,7 +26,9 @@ func (m questionMatch) label() string {
 func (m questionMatch) preview(index int) (string, string) {
 	switch {
 	case m.rule < 0:
-		return "多条规则使用相同原文", "请先检查 YAML"
+		return "多条规则使用相同原文", "请先处理重复规则"
+	case m.otherTarget:
+		return "从其他登录目标导入", "定位旧规则，删除后可重新导入"
 	case m.rule > 0:
 		return "按提示原文 · " + m.method, fmt.Sprintf("定位到第 %d 条规则，保留原值", m.rule)
 	case m.positional:
@@ -36,7 +40,7 @@ func (m questionMatch) preview(index int) (string, string) {
 
 func (p *sshPrompt) questionPreview() (int, []string, int) {
 	width, height := max(1, p.width), max(1, p.height)
-	q, d := p.questions, p.picker
+	q, d := p.picker.questions, p.picker
 	// Header, frame, column labels, preview title, status, hint and actions.
 	list := min(len(q.Items), max(1, (height-8)/2))
 	size := max(1, height-8-list)
@@ -53,7 +57,7 @@ func (p *sshPrompt) questionPreview() (int, []string, int) {
 }
 
 func (p *sshPrompt) questionFeedback() (string, string, string) {
-	q, d := p.questions, p.picker
+	q, d := p.picker.questions, p.picker
 	confirm := fitPromptActions(p.width, promptShortcut("Esc", "取消"), promptShortcut("Y", "确认"))
 	if d.clearing {
 		return "清除临时登录提示？", "已保存的规则不会改变。", confirm
@@ -62,8 +66,12 @@ func (p *sshPrompt) questionFeedback() (string, string, string) {
 		return fmt.Sprintf("将优先于第 %d 题，继续？", q.Items[d.selected].Index), "已有规则会保留。", confirm
 	}
 	back, clear := promptShortcut("Esc", "返回"), promptShortcut("Ctrl+U", "清除")
+	retry := ""
+	if d.fromEditor {
+		retry = promptShortcut("Ctrl+R", "重新试登录")
+	}
 	if len(q.Items) == 0 {
-		return fmt.Sprintf("已跳过 %d 个提示", q.Skipped), "请在登录应答中按题号配置。", fitPromptActions(p.width, back, clear)
+		return fmt.Sprintf("已跳过 %d 个提示", q.Skipped), "请在登录应答中按题号配置。", fitPromptActions(p.width, back, retry, clear)
 	}
 	item, m := q.Items[d.selected], d.matches[d.selected]
 	_, desc := m.preview(item.Index)
@@ -85,11 +93,11 @@ func (p *sshPrompt) questionFeedback() (string, string, string) {
 	} else if m.rule == 0 {
 		enter = promptShortcut("Enter", "导入")
 	}
-	return status, hint, fitPromptActions(p.width, enter, back, promptShortcut("↑↓", "选择"), clear, promptShortcut("PgUp/PgDn", "原文翻页"))
+	return status, hint, fitPromptActions(p.width, enter, back, promptShortcut("↑↓", "选择"), retry, clear, promptShortcut("PgUp/PgDn", "原文翻页"))
 }
 
 func (p *sshPrompt) questionPickerView() tea.View {
-	q, d := p.questions, p.picker
+	q, d := p.picker.questions, p.picker
 	width, height := max(1, p.width), max(1, p.height)
 	list, preview, size := p.questionPreview()
 	status, hint, keys := p.questionFeedback()
@@ -104,7 +112,11 @@ func (p *sshPrompt) questionPickerView() tea.View {
 		lines = append(lines, keys, hint)
 	} else {
 		w := width - 4
-		title := promptColor(promptAccent, " 上次登录提示") + "  " + q.Alias
+		heading := " 上次登录提示"
+		if d.fromEditor {
+			heading = " 试登录提示"
+		}
+		title := promptColor(promptAccent, heading) + "  " + q.Alias
 		lines = append(lines, promptLineWithStatus(title, connectionText(q.User+"@"+q.Addr), width))
 		var body []string
 		if list > 0 {

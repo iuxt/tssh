@@ -290,6 +290,10 @@ func getPasswordAuthMethod(param *sshParam) ssh.AuthMethod {
 }
 
 func readQuestionAnswerConfig(param *sshParam, idx int, question string) string {
+	// A trial login must ask the user even if an old rule would match.
+	if param.args.captureLogin {
+		return ""
+	}
 	qhex := hex.EncodeToString([]byte(question))
 	if answer := getSecretConfig(param, qhex); answer != "" {
 		return answer

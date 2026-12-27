@@ -83,6 +83,7 @@ type sshArgs struct {
 	originalDest   string
 	sessionProcess bool
 	selectedAlias  bool
+	captureLogin   bool // Authenticate the editor's draft without opening a session.
 	library        *loginResources
 	quiet          bool
 }

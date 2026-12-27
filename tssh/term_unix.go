@@ -158,8 +158,8 @@ func startWithSessionPipes(cmd *exec.Cmd, report, ready *os.File) error {
 	return cmd.Start()
 }
 
-func openSessionPipes() (*sessionTerminal, error) {
+func openSessionFiles() (*os.File, *os.File, error) {
 	unix.CloseOnExec(3)
 	unix.CloseOnExec(4)
-	return newSessionTerminal(os.NewFile(3, "report"), os.NewFile(4, "ready")), nil
+	return os.NewFile(3, "report"), os.NewFile(4, "ready"), nil
 }

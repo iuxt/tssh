@@ -90,7 +90,7 @@ func TestPromptSessionHelper(t *testing.T) {
 	}
 	isTerminal = false
 	var err error
-	childTerminal, err = openSessionPipes()
+	childTerminal, _, err = openSessionPipes(false)
 	require.NoError(t, err)
 	childTerminal.send(sessionEvent{Target: "test@localhost:22"})
 	if mode == "cancel" {

@@ -32,6 +32,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/mattn/go-isatty"
 	"github.com/trzsz/go-arg"
@@ -154,10 +155,13 @@ func sessionCommand(argv []string, mode, selectedDest string) *exec.Cmd {
 	return cmd
 }
 
-func waitSessionProcess(cmd *exec.Cmd) (code int, interrupted bool, err error) {
+func sessionSignals() chan os.Signal {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGHUP, os.Interrupt)
-	defer signal.Stop(signals)
+	return signals
+}
+
+func waitSessionProcess(cmd *exec.Cmd, signals <-chan os.Signal, capture bool) (code int, interrupted bool, err error) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	for {
@@ -178,8 +182,14 @@ func waitSessionProcess(cmd *exec.Cmd) (code int, interrupted bool, err error) {
 				continue
 			}
 			_ = cmd.Process.Signal(sig)
+			if capture {
+				// A jump host's control master or a key helper may consume
+				// the interrupt and fall back to another login method.
+				timer := time.AfterFunc(time.Second, func() { _ = cmd.Process.Kill() })
+				defer timer.Stop()
+			}
 			<-done
-			return kExitCodeSignalKill, true, nil
+			return kExitCodeSignalKill, !(capture && sig == os.Interrupt), nil
 		}
 	}
 }
@@ -215,14 +225,16 @@ func promptAfterDirectSession(args sshArgs) bool {
 // TrzMain is the main function of tssh program.
 func TsshMain(argv []string) int {
 	var selectedDest string
-	fromPrompt := len(argv) >= 2 && argv[0] == promptSessionArg
+	capture := len(argv) >= 2 && argv[0] == promptCaptureArg
+	fromPrompt := capture || len(argv) >= 2 && argv[0] == promptSessionArg
+	var draft []byte
 	if fromPrompt {
-		t, err := openSessionPipes()
+		var err error
+		childTerminal, draft, err = openSessionPipes(capture)
 		if err != nil {
 			return kExitCodeLoginFailed
 		}
-		childTerminal = t
-		defer t.report.Close()
+		defer childTerminal.report.Close()
 	}
 	sessionProcess := fromPrompt || len(argv) >= 2 && argv[0] == sessionProcessArg
 	if sessionProcess {
@@ -275,7 +287,17 @@ func TsshMain(argv []string) int {
 	}()
 
 	// init user config
-	if err = initUserConfig(args.ConfigFile); err != nil {
+	if capture {
+		args.captureLogin = true
+		userConfig, err = configLocation(args.ConfigFile)
+		if err == nil {
+			userHomeDir = userConfig.home
+			userConfig.config, err = parseConfig(draft)
+		}
+	} else {
+		err = initUserConfig(args.ConfigFile)
+	}
+	if err != nil {
 		return kExitCodeUserConfig
 	}
 
@@ -327,7 +349,9 @@ func TsshMain(argv []string) int {
 		if err = cmd.Start(); err != nil {
 			return kExitCodeLoginFailed
 		}
-		code, _, err = waitSessionProcess(cmd)
+		signals := sessionSignals()
+		code, _, err = waitSessionProcess(cmd, signals, false)
+		signal.Stop(signals)
 		if err != nil || (code != 0 && code != kExitCodeForceExit) {
 			return code
 		}
@@ -337,6 +361,9 @@ func TsshMain(argv []string) int {
 	if !args.Background {
 		prompt.startSession = func(alias string) (*promptSession, error) {
 			return startPromptSession(sessionCommand(argv, promptSessionArg, alias))
+		}
+		prompt.startCapture = func(alias string, content []byte) (*promptSession, error) {
+			return startCaptureSession(sessionCommand(argv, promptCaptureArg, alias), content)
 		}
 	}
 	for {
@@ -358,19 +385,10 @@ func TsshMain(argv []string) int {
 		var interrupted bool
 		var final sessionEvent
 		code, interrupted, final, err = prompt.connection.session.resume()
-		prompt.connection = nil
 		if err != nil || interrupted {
 			return code
 		}
-		prompt.notice = ""
-		if final.Failure != "" {
-			prompt.connection = &connectionDialog{failure: final.Failure}
-		} else {
-			prompt.rememberQuestions(final.Questions)
-			if code != 0 {
-				prompt.notice = fmt.Sprintf("%s 连接已结束（退出码 %d）", dest, code)
-			}
-		}
+		prompt.finishConnection(dest, code, final)
 	}
 }
 
@@ -393,6 +411,9 @@ func sshStart(args *sshArgs) (int, error) {
 			sshConn.param.questions = nil
 		}
 		_ = childTerminal.report.Close()
+	}
+	if args.captureLogin {
+		return 0, nil
 	}
 
 	// execute local command if necessary

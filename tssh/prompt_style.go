@@ -286,7 +286,7 @@ func promptHelp(width int) []string {
 	entries := []string{
 		"确认连接  ↑↓ 选择主机，Enter 连接（搜索时先锁定关键词，再按一次连接）",
 		"取消连接  等待连接时按 Esc 返回列表",
-		"登录应答  F7 查看本次会话的登录提示，Enter 导入或定位规则，Ctrl+U 清除临时提示",
+		"登录应答  主机列表按 F7 查看上次登录提示。在认证 → 登录应答中按 F7 试登录，选择提示后按 Enter 配置",
 		"搜索主机  / 开始搜索；匹配别名、地址和分组标签，空格分隔多个关键词",
 		"锁定筛选  Enter 锁定关键词；再按 / 可继续添加条件",
 		"取消输入  Esc 或 / 取消当前输入，保留已锁定的筛选条件",
@@ -622,11 +622,15 @@ func (p *sshPrompt) View() tea.View {
 	if p.quit || (p.selected != nil && p.connection == nil) {
 		return tea.NewView("")
 	}
-	if p.editor != nil {
-		return p.editorView()
-	}
-	if p.picker != nil {
+	if p.pickingQuestions() {
 		return p.questionPickerView()
+	}
+	if p.editor != nil {
+		view := p.editorView()
+		if p.connection != nil {
+			view.Content = p.connectionView(view.Content, max(1, p.width), max(1, p.height))
+		}
+		return view
 	}
 	width, height := max(1, p.width), max(1, p.height)
 	title, status := p.promptHeading(width), p.promptStatus()
