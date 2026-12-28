@@ -79,13 +79,13 @@ func TestCaptureFromNewHost(t *testing.T) {
 	require.Len(t, e.answerEditor.rules, 2)
 	answerKeys(p, "ctrl+s", "ctrl+s")
 	require.Nil(t, p.editor)
-	require.False(t, p.hasQuestions())
+	require.NotContains(t, p.View().Content, "F7")
 	require.Equal(t, []yamlAnswer{{Question: "code: ", Command: "helper"}, {Question: "first:", Answer: "reply"}},
 		p.config.config.hosts[0].Options.Credentials.Answers)
 }
 
 func TestCapturePreservesDraftAndSelection(t *testing.T) {
-	p, path := questionTestPrompt(t, sampleQuestionsConfig, "old")
+	p, path := editorTestPrompt(t, sampleQuestionsConfig)
 	p.keywords = "work"
 	p.filterHosts()
 	answerKeys(p, "e", "pgdown", "down", "down", "down", "enter", "tab", "tab", "in-progress", "left")
@@ -96,7 +96,7 @@ func TestCapturePreservesDraftAndSelection(t *testing.T) {
 		return nil, nil
 	}
 	answerKeys(p, "f7", "esc")
-	require.Nil(t, p.questions)
+	require.Nil(t, e.captured)
 	require.Nil(t, p.connection)
 	require.Same(t, a, e.answerEditor)
 	answerKeys(p, "f7", "ctrl+c")
@@ -110,7 +110,7 @@ func TestCapturePreservesDraftAndSelection(t *testing.T) {
 	pressPrompt(p, "f7")
 	completeTrial(t, p, 0, sessionEvent{Questions: q})
 	answerKeys(p, "enter")
-	require.True(t, p.picker.confirming)
+	require.NotNil(t, p.confirmDialog)
 	answerKeys(p, "esc", "esc")
 	require.Equal(t, len("in-progress")-1, a.caret)
 	answerKeys(p, "f7", "enter", "y")

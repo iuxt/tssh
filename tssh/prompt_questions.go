@@ -2,7 +2,6 @@ package tssh
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -96,30 +95,6 @@ func (q *loginQuestions) matches(c *tsshConfig) bool {
 	return q.User == user && q.Addr == joinHostPort(host, c.getConfig(q.Alias, "Port"))
 }
 
-func (p *sshPrompt) rememberQuestions(q *loginQuestions) {
-	p.questions = nil
-	if q != nil && p.currentHost() != nil && p.currentHost().Alias == q.Alias && q.matches(p.config) {
-		p.questions = q
-	}
-}
-
-func (p *sshPrompt) hasQuestions() bool {
-	h := p.currentHost()
-	return p.questions != nil && h != nil && h.Alias == p.questions.Alias && p.questions.matches(p.config)
-}
-
-func (p *sshPrompt) questionStatus() string {
-	q := p.questions
-	label := fmt.Sprintf("%s · 上次登录有 %d 个提示", q.Alias, len(q.Items))
-	if q.Skipped > 0 {
-		label += fmt.Sprintf("，跳过 %d 个", q.Skipped)
-	}
-	if p.notice != "" {
-		label = p.notice
-	}
-	return promptShortcut("F7", "查看") + "  " + label
-}
-
 type questionMatch struct {
 	rule        int // zero if no exact match, -1 for conflicting rules
 	positional  bool
@@ -148,64 +123,45 @@ func (q *loginQuestions) matchQuestion(item loginQuestion, rules []answerRule) q
 }
 
 type questionPicker struct {
-	questions            *loginQuestions
-	fromEditor           bool
-	selected, offset     int
-	matches              []questionMatch
-	clearing, confirming bool
-	err                  string
+	questions        *loginQuestions
+	selected, offset int
+	matches          []questionMatch
+	err              string
 }
 
-// A list import opens the editor above the picker. A trial login opens
-// the picker above the existing editor, preserving its unfinished rules.
-func (p *sshPrompt) pickingQuestions() bool {
-	return p.picker != nil && (p.editor == nil || p.picker.fromEditor)
-}
-
-func (p *sshPrompt) openQuestionPicker() {
-	q := p.questions
-	idx := p.config.config
-	i := slices.IndexFunc(idx.hosts, func(h yamlHost) bool { return h.Name == q.Alias })
-	if i < 0 {
-		return
-	}
-	host := idx.hosts[i]
-	answers, _ := effectiveHostAnswers(hostAnswers(host.Options.Credentials.Answers), idx.profileAnswers, host.Profile)
-	p.picker = newQuestionPicker(q, newAnswerRules(answers), false)
-}
-
-func newQuestionPicker(q *loginQuestions, rules []answerRule, fromEditor bool) *questionPicker {
-	d := &questionPicker{questions: q, fromEditor: fromEditor}
+func newQuestionPicker(q *loginQuestions, rules []answerRule) *questionPicker {
+	d := &questionPicker{questions: q}
 	for _, item := range q.Items {
 		d.matches = append(d.matches, q.matchQuestion(item, rules))
 	}
 	return d
 }
 
+func (p *sshPrompt) selectQuestion() {
+	d := p.picker
+	item, m := d.questions.Items[d.selected], d.matches[d.selected]
+	switch {
+	case m.rule < 0:
+		d.err = "提示原文匹配多条规则，请先处理重复规则。"
+	case m.rule == 0 && m.positional:
+		p.confirmDialog = &confirmationDialog{
+			title: "导入登录提示？", action: "导入",
+			details: []string{"提示原文：「" + visibleQuestion(item.Text) + "」"},
+			message: fmt.Sprintf("新规则将优先于第 %d 题，已有规则会保留。", item.Index),
+			onConfirm: func() error {
+				p.importQuestion()
+				return nil
+			},
+		}
+	default:
+		p.importQuestion()
+	}
+}
+
 func (p *sshPrompt) importQuestion() {
 	d := p.picker
 	item, m := d.questions.Items[d.selected], d.matches[d.selected]
-	if m.rule < 0 {
-		d.err = "提示原文匹配多条规则，请先处理重复规则。"
-		return
-	}
-	if m.rule == 0 && m.positional && !d.confirming {
-		d.confirming = true
-		return
-	}
-	d.confirming = false
-	if d.fromEditor {
-		p.picker = nil
-	} else {
-		p.openEditor(false)
-		if p.editor == nil {
-			d.err = p.notice
-			return
-		}
-		e := p.editor
-		e.focusField(slices.IndexFunc(hostEditorFields, func(f hostEditorField) bool { return f.key == "Answers" }))
-		e.openAnswerEditor(false)
-	}
+	p.picker = nil
 	a := p.editor.answerEditor
 	if m.rule > 0 {
 		a.selectField(m.rule-1, answerMethod)
@@ -229,10 +185,6 @@ func (p *sshPrompt) importQuestion() {
 
 func (p *sshPrompt) updateQuestionPicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 	d := p.picker
-	if !d.fromEditor && !p.hasQuestions() {
-		p.picker, p.questions = nil, nil
-		return p, nil
-	}
 	n := len(d.questions.Items)
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -245,38 +197,26 @@ func (p *sshPrompt) updateQuestionPicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.quit = true
 			return p, tea.Quit
 		}
-		if d.clearing || d.confirming {
-			switch key {
-			case "esc", "n", "N", "enter":
-				d.clearing, d.confirming = false, false
-			case "y", "Y":
-				if d.clearing {
-					p.picker = nil
-					if d.fromEditor {
-						p.editor.captured = nil
-						p.editor.answerEditor.notice = "已清除临时登录提示"
-					} else {
-						p.questions = nil
-						p.notice = "已清除临时登录提示"
-					}
-				} else {
-					p.importQuestion()
-				}
-			}
-			return p, nil
-		}
 		switch key {
-		case "esc", "f7":
+		case "esc":
 			p.picker = nil
 		case "ctrl+u":
-			d.clearing = true
-		case "ctrl+r":
-			if d.fromEditor {
-				return p.captureQuestions()
+			p.confirmDialog = &confirmationDialog{
+				title: "清除临时登录提示？", action: "清除",
+				details: []string{"主机：" + d.questions.Alias},
+				message: "已保存的规则和正在编辑的规则不会改变。",
+				onConfirm: func() error {
+					p.picker = nil
+					p.editor.captured = nil
+					p.editor.answerEditor.notice = "已清除临时登录提示"
+					return nil
+				},
 			}
+		case "ctrl+r":
+			return p.captureQuestions()
 		case "enter":
 			if n != 0 {
-				p.importQuestion()
+				p.selectQuestion()
 			}
 		case "up", "shift+tab", "down", "tab":
 			if n != 0 {

@@ -53,9 +53,9 @@ func TestPromptReorderPersistsInYAML(t *testing.T) {
 	require.Nil(t, p.editor)
 	assert.Equal(t, want, promptHostAliases(p.hosts))
 	pressPrompt(p, "delete")
-	require.NotNil(t, p.deleteDialog)
+	require.NotNil(t, p.confirmDialog)
 	pressPrompt(p, "y")
-	require.Nil(t, p.deleteDialog)
+	require.Nil(t, p.confirmDialog)
 	assert.Equal(t, []string{"two", "three"}, promptHostAliases(p.hosts))
 }
 

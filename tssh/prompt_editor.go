@@ -53,7 +53,7 @@ var hostEditorFields = []hostEditorField{
 	{key: "IdentityFile", label: "私钥路径", group: "认证", hint: "例如 ~/.ssh/id_ed25519；Ctrl+N 添加多把私钥", multi: true},
 	{key: "Password", label: "登录密码", group: "认证", hint: "保存为 enc_password；Ctrl+U 清除本机覆盖，恢复继承", secret: true},
 	{key: "PasswordCommand", label: "密码命令", group: "认证", hint: "连接时执行的外部密码命令；编辑时不会执行", secret: true},
-	{key: "Answers", label: "登录应答", group: "认证", hint: "Enter 管理规则，进入后按 F7 试登录并选择提示。Ctrl+U 恢复继承", secret: true},
+	{key: "Answers", label: "登录应答", group: "认证", hint: "Enter 管理规则或试登录。Ctrl+U 恢复继承", secret: true},
 	{key: "IdentitiesOnly", label: "仅指定密钥", group: "认证", hint: "yes / no；留空继承或使用默认值", choices: []string{"yes", "no"}},
 	{key: "PreferredAuthentications", label: "认证顺序", group: "认证", hint: "例如 publickey,keyboard-interactive,password"},
 	{key: "PasswordAuthentication", label: "密码认证", group: "认证", hint: "yes / no", choices: []string{"yes", "no"}},
@@ -499,9 +499,6 @@ func (p *sshPrompt) saveEditor() {
 	}
 	userConfig, p.config = refreshed, refreshed
 	p.hosts = getAllHosts()
-	if p.questions != nil && e.alias == p.questions.Alias && (alias != e.alias || !p.questions.matches(refreshed)) {
-		p.questions = nil
-	}
 	p.detailCache = nil
 	p.clearSearch()
 	for i, host := range p.visible {

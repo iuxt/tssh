@@ -286,14 +286,15 @@ func promptHelp(width int) []string {
 	entries := []string{
 		"确认连接  ↑↓ 选择主机，Enter 连接（搜索时先锁定关键词，再按一次连接）",
 		"取消连接  等待连接时按 Esc 返回列表",
-		"登录应答  主机列表按 F7 查看上次登录提示。在认证 → 登录应答中按 F7 试登录，选择提示后按 Enter 配置",
+		"登录应答  在认证 → 登录应答中按 Enter 管理规则或试登录",
 		"搜索主机  / 开始搜索；匹配别名、地址和分组标签，空格分隔多个关键词",
 		"锁定筛选  Enter 锁定关键词；再按 / 可继续添加条件",
 		"取消输入  Esc 或 / 取消当前输入，保留已锁定的筛选条件",
 		"清空筛选  Ctrl+E",
 		"滚轮操作  滚轮浏览指针所在面板和帮助，编辑表单中切换字段，转发规则页中切换规则",
 		"管理配置  n / N 新增主机；e / E 编辑选中主机（浏览时）；Ctrl+S 保存，Esc 取消",
-		"删除主机  Delete / F6（浏览时）；弹窗默认取消，选择删除后 Enter 或按 y 确认，Esc / n 取消",
+		"删除操作  浏览时按 Delete / F6 删除主机，编辑登录应答或端口转发时按 Ctrl+D 删除规则",
+		"确认弹窗  默认选中取消，Tab 或方向键切换，Enter 执行所选操作，y 确认，Esc / n 取消",
 		"调整顺序  列表浏览时 PageUp 上移、PageDown 下移选中主机一位，自动保存；筛选后仅交换相邻匹配主机",
 		"填写表单  Tab / Shift+Tab 或 ↑↓ 切换字段；PgUp / PgDn 切换分组；←→ / Home / End 移动光标；Ctrl+U 清空字段",
 		"切换选项  yes / no 字段按空格切换；主机密钥检查与终端分配按空格循环可选值；Ctrl+U 恢复继承",
@@ -387,9 +388,6 @@ func (p *sshPrompt) promptStatus() string {
 	}
 	if p.showShortcuts {
 		return ""
-	}
-	if !p.search && p.hasQuestions() {
-		return p.questionStatus()
 	}
 	return p.notice
 }
@@ -610,9 +608,6 @@ func (p *sshPrompt) promptActions(width, secondaryWidth int) (string, string) {
 	del := promptShortcut("F6", "删除")
 	if width >= 56 {
 		primary = fitPromptActions(width, connect, edit, add, detail, toggle, promptShortcut("/", "搜索"), help, exit)
-		if p.notice == "" {
-			return primary, ""
-		}
 		return primary, fitPromptActions(secondaryWidth, reorder, del, selectHost, page)
 	}
 	return primary, fitPromptActions(secondaryWidth, detail, selectHost, page, exit, reorder, del)
@@ -622,16 +617,25 @@ func (p *sshPrompt) View() tea.View {
 	if p.quit || (p.selected != nil && p.connection == nil) {
 		return tea.NewView("")
 	}
-	if p.pickingQuestions() {
-		return p.questionPickerView()
+	var view tea.View
+	switch {
+	case p.picker != nil:
+		view = p.questionPickerView()
+	case p.editor != nil:
+		view = p.editorView()
+	default:
+		view = p.hostListView()
 	}
-	if p.editor != nil {
-		view := p.editorView()
-		if p.connection != nil {
-			view.Content = p.connectionView(view.Content, max(1, p.width), max(1, p.height))
-		}
-		return view
+	width, height := max(1, p.width), max(1, p.height)
+	if p.connection != nil {
+		view.Content = p.connectionView(view.Content, width, height)
+	} else if p.confirmDialog != nil {
+		view.Content = p.confirmDialog.view(view.Content, width, height)
 	}
+	return view
+}
+
+func (p *sshPrompt) hostListView() tea.View {
 	width, height := max(1, p.width), max(1, p.height)
 	title, status := p.promptHeading(width), p.promptStatus()
 	secondaryWidth := width
@@ -678,13 +682,7 @@ func (p *sshPrompt) View() tea.View {
 	for i := range lines {
 		lines[i] = promptSurfaceLine(lines[i], width, height >= promptChromeRows+1 && i == height-1)
 	}
-	content := strings.Join(lines, "\n")
-	if p.connection != nil {
-		content = p.connectionView(content, width, height)
-	} else if p.deleteDialog != nil {
-		content = p.deleteDialogView(content)
-	}
-	view := tea.NewView(content)
+	view := tea.NewView(strings.Join(lines, "\n"))
 	view.AltScreen = true
 	view.MouseMode = promptMouseMode()
 	return view

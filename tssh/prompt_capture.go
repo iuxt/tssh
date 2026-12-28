@@ -41,7 +41,7 @@ func (p *sshPrompt) captureQuestions() (tea.Model, tea.Cmd) {
 		a.err = "请先检查主机表单：" + connectionText(err.Error())
 		return p, nil
 	}
-	p.picker, p.questions, e.captured = nil, nil, nil
+	p.picker, e.captured = nil, nil
 	// A new or renamed host need not be present in the filtered list.
 	p.selected = &sshHost{Alias: strings.TrimSpace(e.values[0])}
 	return p.beginConnection(p.startCapture(p.selected.Alias, draft.original))
@@ -65,7 +65,7 @@ func (p *sshPrompt) finishCapture(code int, q *loginQuestions) {
 
 func (p *sshPrompt) pickCapturedQuestions() {
 	a := p.editor.answerEditor
-	d := newQuestionPicker(p.editor.captured, a.rules, true)
+	d := newQuestionPicker(p.editor.captured, a.rules)
 	for i, m := range d.matches {
 		if m.rule == 0 {
 			d.selected = i

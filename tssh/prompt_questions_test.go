@@ -3,7 +3,6 @@ package tssh
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -26,7 +25,7 @@ func TestQuestionSessionHelper(t *testing.T) {
 	}
 }
 
-func TestLoginQuestionsThroughJumpAndSessionPipe(t *testing.T) {
+func TestNormalSessionDoesNotCollectQuestions(t *testing.T) {
 	isolatedLoginHome(t)
 	challenge := func(question string) *ssh.ServerConfig {
 		return &ssh.ServerConfig{KeyboardInteractiveCallback: func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
@@ -59,7 +58,7 @@ hosts:
     port: %s
     proxy_jump: %s
 `, filepath.ToSlash(filepath.Join(t.TempDir(), "known_hosts")), port, jump)
-	p, path := editorTestPrompt(t, config)
+	_, path := editorTestPrompt(t, config)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestQuestionSessionHelper$")
@@ -85,14 +84,7 @@ hosts:
 	// The test endpoint accepts authentication but intentionally rejects shell channels.
 	require.Equal(t, kExitCodeOpenSession, code, stderr.String())
 	require.Empty(t, final.Failure)
-	p.rememberQuestions(final.Questions)
-	require.NotNil(t, p.questions, stderr.String())
-	require.Equal(t, []loginQuestion{{"code: ", 1, 1}}, p.questions.Items)
-	data, err := json.Marshal(final)
-	require.NoError(t, err)
-	for _, text := range []string{"jump:", "dummy-reply", "instruction"} {
-		require.NotContains(t, string(data), text)
-	}
+	require.Nil(t, final.Questions)
 }
 
 func TestLoginQuestionLimitsAndLogs(t *testing.T) {
@@ -129,8 +121,10 @@ func questionTestPrompt(t *testing.T, config string, prompts ...string) (*sshPro
 	for i, text := range prompts {
 		q.record(i+1, text, false)
 	}
-	p.rememberQuestions(q)
-	require.True(t, p.hasQuestions())
+	p.startCapture = func(string, []byte) (*promptSession, error) { return nil, nil }
+	answerKeys(p, "e", "pgdown", "down", "down", "down", "enter", "f7")
+	completeTrial(t, p, 0, sessionEvent{Questions: q})
+	require.NotNil(t, p.picker)
 	return p, path
 }
 
@@ -141,33 +135,26 @@ func TestQuestionPickerImport(t *testing.T) {
 		t.Run(fmt.Sprintf("%q", text), func(t *testing.T) {
 			initial := strings.ReplaceAll(sampleQuestionsConfig, "\n", "\r\n")
 			p, path := questionTestPrompt(t, initial, text)
-			require.Contains(t, ansi.Strip(p.View().Content), "F7")
-			p.keywords = "work"
-			p.filterHosts()
-			answerKeys(p, "f7", "enter")
+			pressPrompt(p, "enter")
 			a := p.editor.answerEditor
 			require.Len(t, a.rules, 1)
 			require.Equal(t, answerMethod, a.focus)
 			require.Equal(t, yamlAnswer{Question: text}, a.rules[0].yamlAnswer)
 			answerKeys(p, "tab", "first", "esc")
-			require.Nil(t, p.editor)
-			require.NotNil(t, p.picker)
-			answerKeys(p, "esc")
-			require.Equal(t, "work", p.keywords)
-			require.Equal(t, "work", p.currentHost().Alias)
-			answerKeys(p, "f7", "enter", "tab", "reply", "ctrl+s")
+			require.Nil(t, p.editor.answerEditor)
+			answerKeys(p, "enter", "f7", "enter", "tab", "reply", "ctrl+s")
 			require.Nil(t, p.picker)
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
 			require.Equal(t, initial, string(data))
-			answerKeys(p, "ctrl+s")
-			require.Nil(t, p.editor)
-			require.Equal(t, []yamlAnswer{{Question: text, Answer: "reply"}}, p.config.config.hosts[0].Options.Credentials.Answers)
-			answerKeys(p, "f7")
+			answerKeys(p, "enter", "f7")
 			require.Equal(t, 1, p.picker.matches[0].rule)
 			answerKeys(p, "enter")
 			require.Len(t, p.editor.answerEditor.rules, 1)
 			require.NotContains(t, p.View().Content, "reply")
+			answerKeys(p, "ctrl+s", "ctrl+s")
+			require.Nil(t, p.editor)
+			require.Equal(t, []yamlAnswer{{Question: text, Answer: "reply"}}, p.config.config.hosts[0].Options.Credentials.Answers)
 		})
 	}
 }
@@ -181,18 +168,19 @@ hosts:
   - {name: work, host: server, user: test, profile: prod}
 `
 	p, path := questionTestPrompt(t, initial, "first: ", "code: ")
-	answerKeys(p, "f7", "down", "enter")
+	answerKeys(p, "down", "enter")
 	require.Equal(t, 1, p.editor.answerEditor.selected)
 	require.NotContains(t, p.View().Content, "HELPER")
 	answerKeys(p, "ctrl+s", "ctrl+s")
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, initial, string(data))
-	answerKeys(p, "f7", "enter")
-	require.True(t, p.picker.confirming)
-	require.Nil(t, p.editor)
+	p, _ = questionTestPrompt(t, initial, "first: ", "code: ")
+	pressPrompt(p, "enter")
+	require.NotNil(t, p.confirmDialog)
+	require.NotNil(t, p.picker)
 	answerKeys(p, "enter")
-	require.False(t, p.picker.confirming)
+	require.Nil(t, p.confirmDialog)
 	answerKeys(p, "enter", "y")
 	require.Equal(t, 2, p.editor.answerEditor.selected)
 	answerKeys(p, "tab", "new", "ctrl+s", "ctrl+s")
@@ -202,36 +190,34 @@ hosts:
 
 func TestQuestionPickerPrivacyAndClear(t *testing.T) {
 	p, path := questionTestPrompt(t, sampleQuestionsConfig, "private: ")
-	require.NotContains(t, p.View().Content, "private")
-	answerKeys(p, "down", "f7")
-	require.Nil(t, p.picker)
-	require.NotContains(t, p.View().Content, "F7")
-	answerKeys(p, "up", "f7", "ctrl+u", "esc")
-	require.NotNil(t, p.questions)
+	pressPrompt(p, "esc")
+	require.NotContains(t, p.View().Content, "private:")
+	answerKeys(p, "f7", "ctrl+u", "esc")
+	require.NotNil(t, p.editor.captured)
 	answerKeys(p, "ctrl+u", "y")
-	require.Nil(t, p.questions)
+	require.Nil(t, p.editor.captured)
 	require.Nil(t, p.picker)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, sampleQuestionsConfig, string(data))
 	for _, key := range []string{"Port", "User", "HostName", "Host"} {
 		p, _ := questionTestPrompt(t, sampleQuestionsConfig, "private: ")
-		p.openEditor(false)
+		answerKeys(p, "esc", "esc")
 		setEditorField(t, p.editor, key, "2222")
-		pressPrompt(p, "ctrl+s")
-		require.Nil(t, p.questions, key)
+		setEditorField(t, p.editor, "Answers", "")
+		pressPrompt(p, "enter")
+		require.Nil(t, p.editor.captured, key)
 	}
 	p, _ = questionTestPrompt(t, sampleQuestionsConfig, "private: ")
-	answerKeys(p, "f6", "y")
-	require.Nil(t, p.questions)
-	p, _ = questionTestPrompt(t, sampleQuestionsConfig, "private: ")
-	pressPrompt(p, "enter")
-	require.Nil(t, p.questions)
+	answerKeys(p, "esc", "esc", "esc", "f7")
+	require.Nil(t, p.editor)
+	require.Nil(t, p.picker)
+	require.NotContains(t, p.View().Content, "F7")
 }
 
 func TestQuestionPickerTargetBeforeSave(t *testing.T) {
 	p, path := questionTestPrompt(t, sampleQuestionsConfig, "code: ")
-	answerKeys(p, "f7", "enter", "tab", "sample", "ctrl+s")
+	answerKeys(p, "enter", "tab", "sample", "ctrl+s")
 	setEditorField(t, p.editor, "User", "other")
 	pressPrompt(p, "ctrl+s")
 	require.NotNil(t, p.editor)
@@ -249,7 +235,6 @@ func TestQuestionPickerResizeInAnswerEditor(t *testing.T) {
 	for _, height := range []int{8, 30} {
 		p, _ := questionTestPrompt(t, sampleQuestionsConfig, "START"+strings.Repeat("A", 800))
 		p.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
-		pressPrompt(p, "f7")
 		for range 8 {
 			pressPrompt(p, "pgdown")
 		}
@@ -257,8 +242,7 @@ func TestQuestionPickerResizeInAnswerEditor(t *testing.T) {
 		pressPrompt(p, "enter")
 		require.NotNil(t, p.editor.answerEditor)
 		p.Update(tea.WindowSizeMsg{Width: 160, Height: height})
-		pressPrompt(p, "esc")
-		require.Nil(t, p.editor)
+		pressPrompt(p, "f7")
 		require.NotNil(t, p.picker)
 		require.Contains(t, ansi.Strip(p.View().Content), "START")
 	}
@@ -272,8 +256,8 @@ hosts:
     user: test
     answers: [{question: 'code: ', answer: secret}, {question: 'code: ', otp: helper}]
 `, "code: ", strings.Repeat("长", 300)+"end ", "\x1b[2J")
-	answerKeys(p, "f7", "enter")
-	require.Nil(t, p.editor)
+	answerKeys(p, "up", "enter")
+	require.NotNil(t, p.picker)
 	require.Contains(t, p.picker.err, "多条")
 	require.Contains(t, ansi.Strip(p.View().Content), "规则冲突")
 	pressPrompt(p, "down")
@@ -290,7 +274,7 @@ hosts:
 		}
 		if size[0] > 1 {
 			_, wrapped, _ := p.questionPreview()
-			require.Equal(t, visibleQuestion(p.questions.Items[1].Text), strings.Join(wrapped, ""))
+			require.Equal(t, visibleQuestion(p.picker.questions.Items[1].Text), strings.Join(wrapped, ""))
 			for range len(wrapped) {
 				pressPrompt(p, "pgdown")
 				if strings.Contains(p.View().Content, "␠") {

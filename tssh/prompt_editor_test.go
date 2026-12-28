@@ -706,6 +706,7 @@ func TestPromptForwardEditorCreateRules(t *testing.T) {
 	assert.Equal(t, 0, p.editor.forward.selected)
 	pressPrompt(p, "pgdown")
 	pressPrompt(p, "ctrl+d")
+	pressPrompt(p, "y")
 	pressPrompt(p, "ctrl+s")
 	require.Nil(t, p.editor.forward)
 	assert.Contains(t, ansi.Strip(p.View().Content), "1 条规则")
@@ -771,6 +772,7 @@ func TestPromptForwardEditorPreservesExistingRulesAndSupportsRawPaste(t *testing
 	pressPrompt(p, "f5")
 	pressPrompt(p, "enter")
 	pressPrompt(p, "ctrl+d")
+	pressPrompt(p, "y")
 	pressPrompt(p, "esc")
 	pressPrompt(p, "enter")
 	require.Len(t, p.editor.forward.rules, 3, "escaping the rule editor discards its changes")
@@ -804,7 +806,7 @@ hosts:
       - {type: local, listen: 7200, target: localhost:83} # unchanged
 `
 	p, path := editorTestPrompt(t, initial)
-	answerKeys(p, "e", "f5", "enter", "ctrl+d", "ctrl+r", "ctrl+r", "ctrl+u", "7111", "ctrl+s")
+	answerKeys(p, "e", "f5", "enter", "ctrl+d", "y", "ctrl+r", "ctrl+r", "ctrl+u", "7111", "ctrl+s")
 	// Reopen before saving, then insert a rule between the two surviving local rules.
 	answerKeys(p, "enter", "ctrl+r")
 	p.Update(tea.PasteMsg{Content: "7150 localhost:85\n"})

@@ -259,6 +259,23 @@ func (f *forwardRulesEditor) addRule() {
 	f.selectRule(len(f.rules)-1, forwardBindPort)
 }
 
+func (f *forwardRulesEditor) deleteDialog(label string) *confirmationDialog {
+	r := &f.rules[f.selected]
+	listen := forwardEditorAddress(r.values[forwardBindHost], r.values[forwardBindPort], true)
+	if r.raw {
+		listen = r.text
+	}
+	return &confirmationDialog{
+		title: "删除端口转发规则？", action: "删除",
+		details: []string{fmt.Sprintf("第 %d 条 · %s · %s", f.selected+1, label, listen)},
+		message: "应用规则并保存主机后，删除才会写入配置文件。",
+		onConfirm: func() error {
+			f.deleteRule()
+			return nil
+		},
+	}
+}
+
 func (f *forwardRulesEditor) deleteRule() {
 	f.rules = slices.Delete(f.rules, f.selected, f.selected+1)
 	if len(f.rules) == 0 {
@@ -432,7 +449,7 @@ func (p *sshPrompt) updateForwardEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+n":
 			f.addRule()
 		case "ctrl+d":
-			f.deleteRule()
+			p.confirmDialog = f.deleteDialog(hostEditorFields[e.focus].label)
 		case "ctrl+r":
 			f.toggleRaw()
 		case "pgup":

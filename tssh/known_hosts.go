@@ -97,12 +97,7 @@ func addHostKey(args *sshArgs, path, host string, remote net.Addr, key ssh.Publi
 
 	// writing only during the login process with the user's permission
 	if ask {
-		takeSessionTerminal()
-		fingerprint := ssh.FingerprintSHA256(key)
-		fmt.Fprintf(os.Stderr, "The authenticity of host '%s' can't be established.\r\n"+
-			"%s key fingerprint is %s.\r\n", host, shortKeyType(key.Type()), fingerprint)
-
-		if err := confirmHostKey(key, "Are you sure you want to continue connecting (yes/no/[fingerprint])? "); err != nil {
+		if err := askHostKey(host, path, key, false); err != nil {
 			return err
 		}
 	}
@@ -114,6 +109,41 @@ func addHostKey(args *sshArgs, path, host string, remote net.Addr, key ssh.Publi
 
 	args.warning("Permanently added '%s' (%s) to the list of known hosts.", host, shortKeyType(key.Type()))
 	return nil
+}
+
+func warnChangedHostKey(path string, key ssh.PublicKey) {
+	takeSessionTerminal()
+	if path == "" {
+		path = "~/.ssh/known_hosts"
+	}
+	fmt.Fprintf(os.Stderr, "\033[0;31m@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\n"+
+		"@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\n"+
+		"@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\n"+
+		"IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!\r\n"+
+		"Someone could be eavesdropping on you right now (man-in-the-middle attack)!\033[0m\r\n"+
+		"It is also possible that a host key has just been changed.\r\n"+
+		"The fingerprint for the %s key sent by the remote host is\r\n"+
+		"%s\r\n"+
+		"Please contact your system administrator.\r\n"+
+		"Add correct host key in %s to get rid of this message.\r\n",
+		shortKeyType(key.Type()), ssh.FingerprintSHA256(key), path)
+}
+
+func askHostKey(host, path string, key ssh.PublicKey, changed bool) error {
+	prompt := hostKeyPrompt{
+		Host: host, Algorithm: shortKeyType(key.Type()), Fingerprint: ssh.FingerprintSHA256(key), Changed: changed,
+	}
+	if handled, err := prompt.ask(); handled {
+		return err
+	}
+	// Preserve line-oriented input for non-interactive callers and redirected terminals.
+	if changed {
+		warnChangedHostKey(path, key)
+		return confirmHostKey(key, "Replace the old host key and continue connecting (yes/no/[fingerprint])? ")
+	}
+	fmt.Fprintf(os.Stderr, "The authenticity of host '%s' can't be established.\r\n"+
+		"%s key fingerprint is %s.\r\n", host, prompt.Algorithm, prompt.Fingerprint)
+	return confirmHostKey(key, "Are you sure you want to continue connecting (yes/no/[fingerprint])? ")
 }
 
 // confirmHostKey requires an explicit answer; empty input never accepts a key.
@@ -224,6 +254,7 @@ func updateHostKey(files, userFiles []string, host string, remote net.Addr, key 
 	addHostKeyMutex.Lock()
 	defer addHostKeyMutex.Unlock()
 	if loginComplete {
+		warnChangedHostKey("", key)
 		return fmt.Errorf("host key changed after login")
 	}
 	// Reload under the lock so simultaneous connections only prompt once.
@@ -242,11 +273,12 @@ func updateHostKey(files, userFiles []string, host string, remote net.Addr, key 
 	conflicts := make(map[string][]xknownhosts.KnownKey)
 	for _, old := range keyErr.Want {
 		if !slices.Contains(userFiles, old.Filename) {
+			warnChangedHostKey(old.Filename, key)
 			return fmt.Errorf("host key conflict in global known hosts file %s:%d; update it manually", old.Filename, old.Line)
 		}
 		conflicts[old.Filename] = append(conflicts[old.Filename], old)
 	}
-	if err := confirmHostKey(key, "Replace the old host key and continue connecting (yes/no/[fingerprint])? "); err != nil {
+	if err := askHostKey(host, keyErr.Want[0].Filename, key, true); err != nil {
 		return err
 	}
 	for path, want := range conflicts {
@@ -335,24 +367,9 @@ func getHostKeyCallback(param *sshParam) (ssh.HostKeyCallback, []string, error) 
 		}
 		strictHostKeyChecking := strings.ToLower(getOptionConfig(param.args, "StrictHostKeyChecking"))
 		if knownhosts.IsHostKeyChanged(err) {
-			takeSessionTerminal()
-			path := primaryPath
-			if path == "" {
-				path = "~/.ssh/known_hosts"
-			}
-			fmt.Fprintf(os.Stderr, "\033[0;31m@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\n"+
-				"@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\n"+
-				"@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\n"+
-				"IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!\r\n"+
-				"Someone could be eavesdropping on you right now (man-in-the-middle attack)!\033[0m\r\n"+
-				"It is also possible that a host key has just been changed.\r\n"+
-				"The fingerprint for the %s key sent by the remote host is\r\n"+
-				"%s\r\n"+
-				"Please contact your system administrator.\r\n"+
-				"Add correct host key in %s to get rid of this message.\r\n",
-				shortKeyType(key.Type()), ssh.FingerprintSHA256(key), path)
 			switch strictHostKeyChecking {
 			case "yes", "true", "accept-new":
+				warnChangedHostKey(primaryPath, key)
 				return err
 			default:
 				if err := updateHostKey(files, userFiles, hostKeyName, remote, key, param.loginComplete.Load()); err != nil {

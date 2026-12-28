@@ -86,15 +86,6 @@ func (a *answerRulesEditor) fieldRow(field, width int) string {
 
 func (a *answerRulesEditor) hint() string {
 	switch {
-	case a.deleting:
-		msg := fmt.Sprintf("删除第 %d 条？", a.selected+1)
-		if len(a.rules) == 1 {
-			return msg + "将禁用本机自动应答。"
-		}
-		if slices.ContainsFunc(a.rules[a.selected+1:], func(r answerRule) bool { return !r.byText }) {
-			return msg + "后续按题号匹配的规则将提前一题。"
-		}
-		return msg
 	case a.err != "":
 		return a.err
 	case a.notice != "":
@@ -178,9 +169,6 @@ func (a *answerRulesEditor) formRows(width, height, side int) []string {
 }
 
 func (a *answerRulesEditor) actions(width int) string {
-	if a.deleting {
-		return fitPromptActions(width, promptShortcut("Esc", "取消"), promptShortcut("Y", "确认删除"))
-	}
 	keys := []string{promptShortcut("Ctrl+S", "应用"), promptShortcut("Esc", "取消")}
 	if len(a.rules) != 0 {
 		if a.focus == answerMatch || a.focus == answerMethod && a.rules[a.selected].method != answerMultiple {
@@ -201,7 +189,7 @@ func (e *hostConfigEditor) captureAction() string {
 func (a *answerRulesEditor) footer(width int, capture string) []string {
 	lines := make([]string, editorFooterRows-1)
 	color := promptMuted
-	if a.err != "" || a.deleting {
+	if a.err != "" {
 		color = "1;31"
 	}
 	for i, s := range strings.Split(ansi.Hardwrap(a.hint(), width, true), "\n") {
@@ -210,24 +198,19 @@ func (a *answerRulesEditor) footer(width int, capture string) []string {
 		}
 		lines[i] = promptColor(color, s)
 	}
-	if !a.deleting {
-		keys := []string{capture, promptShortcut("Ctrl+N", "新增")}
-		if len(a.rules) > 0 {
-			keys = append(keys, promptShortcut("Ctrl+D", "删除"))
-		}
-		if len(a.rules) > 1 {
-			keys = append(keys, promptShortcut("PgUp/PgDn", "切换"))
-		}
-		lines[2] = fitPromptActions(width, keys...)
+	keys := []string{capture, promptShortcut("Ctrl+N", "新增")}
+	if len(a.rules) > 0 {
+		keys = append(keys, promptShortcut("Ctrl+D", "删除"))
 	}
+	if len(a.rules) > 1 {
+		keys = append(keys, promptShortcut("PgUp/PgDn", "切换"))
+	}
+	lines[2] = fitPromptActions(width, keys...)
 	lines[3] = a.actions(width)
 	return lines
 }
 
 func (a *answerRulesEditor) compactRows(width, height int, capture string) []string {
-	if a.deleting {
-		return []string{a.hint(), a.actions(width)}
-	}
 	lines := []string{a.fieldRow(a.focus, width)}
 	if height >= 4 {
 		lines = slices.Insert(lines, 0, promptLineWithStatus("登录应答", a.counter(), width))

@@ -202,7 +202,6 @@ type answerRulesEditor struct {
 	rules                  []answerRule
 	selected, focus, caret int
 	inherited              bool
-	deleting               bool
 	err                    string
 	notice                 string
 }
@@ -305,8 +304,6 @@ func (a *answerRulesEditor) edit(key, text string) {
 	}
 	r := &a.rules[a.selected]
 	switch key {
-	case "ctrl+d":
-		a.deleting = true
 	case "pgup":
 		a.selectField(a.selected-1, answerMatch)
 	case "pgdown":
@@ -346,12 +343,8 @@ func (p *sshPrompt) updateAnswerEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		p.width, p.height = max(1, msg.Width), max(1, msg.Height)
-		if p.picker != nil {
-			// The hidden question preview will wrap differently on return.
-			p.picker.offset = 0
-		}
 	case tea.MouseWheelMsg:
-		if a.deleting || msg.Mod != 0 || !p.mouseInView(msg.X, msg.Y) || promptMouseMode() == tea.MouseModeNone {
+		if msg.Mod != 0 || !p.mouseInView(msg.X, msg.Y) || promptMouseMode() == tea.MouseModeNone {
 			break
 		}
 		a.err, a.notice = "", ""
@@ -362,10 +355,8 @@ func (p *sshPrompt) updateAnswerEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.edit("pgdown", "")
 		}
 	case tea.PasteMsg:
-		if !a.deleting {
-			a.err, a.notice = "", ""
-			a.insert(msg.Content)
-		}
+		a.err, a.notice = "", ""
+		a.insert(msg.Content)
 	case tea.KeyPressMsg:
 		a.err, a.notice = "", ""
 		key := msg.String()
@@ -373,28 +364,15 @@ func (p *sshPrompt) updateAnswerEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.quit = true
 			return p, tea.Quit
 		}
-		if a.deleting {
-			switch key {
-			case "y", "Y":
-				a.rules = slices.Delete(a.rules, a.selected, a.selected+1)
-				a.selectField(a.selected, answerMatch)
-				a.deleting = false
-			case "n", "N", "esc", "enter":
-				a.deleting = false
-			}
-			break
-		}
 		switch key {
+		case "ctrl+d":
+			if len(a.rules) > 0 {
+				p.confirmDialog = a.deleteDialog()
+			}
 		case "esc":
 			e.answerEditor = nil
-			if p.picker != nil {
-				p.editor = nil
-			}
 		case "ctrl+s":
 			e.applyAnswers()
-			if e.answerEditor == nil {
-				p.picker = nil
-			}
 		case "ctrl+n":
 			a.add()
 		case "f7":
@@ -407,4 +385,23 @@ func (p *sshPrompt) updateAnswerEditor(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return p, nil
+}
+
+func (a *answerRulesEditor) deleteDialog() *confirmationDialog {
+	var message string
+	if len(a.rules) == 1 {
+		message = "删除最后一条规则将禁用本机自动应答。"
+	} else if slices.ContainsFunc(a.rules[a.selected+1:], func(r answerRule) bool { return !r.byText }) {
+		message = "后续按题号匹配的规则将提前一题。"
+	}
+	return &confirmationDialog{
+		title: "删除登录应答规则？", action: "删除",
+		details: []string{fmt.Sprintf("第 %d 条 · %s", a.selected+1, a.rules[a.selected].matchLabel(a.selected))},
+		message: message,
+		onConfirm: func() error {
+			a.rules = slices.Delete(a.rules, a.selected, a.selected+1)
+			a.selectField(a.selected, answerMatch)
+			return nil
+		},
+	}
 }

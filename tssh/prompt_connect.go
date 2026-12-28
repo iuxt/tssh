@@ -12,6 +12,7 @@ import (
 
 type connectionDialog struct {
 	session         *promptSession
+	hostKey         *hostKeyDialog
 	frame           int
 	target, failure string
 	handoff         bool
@@ -32,7 +33,6 @@ func (d *connectionDialog) next() tea.Msg {
 }
 
 func (p *sshPrompt) connect() (tea.Model, tea.Cmd) {
-	p.questions = nil
 	p.selected = p.currentHost()
 	if p.startSession == nil { // -f launches a detached process after selection.
 		return p, tea.Quit
@@ -59,11 +59,8 @@ func (p *sshPrompt) finishConnection(dest string, code int, final sessionEvent) 
 		p.connection = &connectionDialog{failure: final.Failure}
 	} else if p.editor != nil {
 		p.finishCapture(code, final.Questions)
-	} else {
-		p.rememberQuestions(final.Questions)
-		if code != 0 {
-			p.notice = fmt.Sprintf("%s 连接已结束（退出码 %d）", dest, code)
-		}
+	} else if code != 0 {
+		p.notice = fmt.Sprintf("%s 连接已结束（退出码 %d）", dest, code)
 	}
 }
 
@@ -82,6 +79,9 @@ func (p *sshPrompt) updateConnection(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		p.width, p.height = max(1, msg.Width), max(1, msg.Height)
+		if d.hostKey != nil {
+			d.hostKey.resize(p.width, p.height)
+		}
 	case connectionTick:
 		if msg.dialog == d && d.failure == "" {
 			d.frame++
@@ -92,6 +92,9 @@ func (p *sshPrompt) updateConnection(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		switch {
+		case msg.HostKey != nil:
+			d.hostKey = msg.HostKey.dialog(p.width, p.height)
+			return p, d.next
 		case msg.Terminal:
 			d.handoff = true
 			return p, tea.Quit
@@ -99,13 +102,28 @@ func (p *sshPrompt) updateConnection(msg tea.Msg) (tea.Model, tea.Cmd) {
 			_ = d.session.cmd.Wait()
 			d.session.close()
 			d.session = nil
+			d.hostKey = nil
 			d.failure = msg.Failure
 		default:
 			d.target = msg.Target
 			return p, d.next
 		}
 	case tea.KeyPressMsg:
-		switch msg.String() {
+		key := msg.String()
+		if h := d.hostKey; h != nil && key != "ctrl+c" && key != "ctrl+q" {
+			if h.decide(key) {
+				if !h.accepted {
+					p.cancelConnection()
+				} else if _, err := d.session.ack.Write([]byte{approveHostKey}); err != nil {
+					p.cancelConnection()
+					p.connection = &connectionDialog{failure: "无法确认主机密钥：" + err.Error()}
+				} else {
+					d.hostKey = nil
+				}
+			}
+			return p, nil
+		}
+		switch key {
 		case "esc":
 			p.cancelConnection()
 		case "enter":
@@ -114,7 +132,7 @@ func (p *sshPrompt) updateConnection(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "ctrl+c", "ctrl+q":
 			p.cancelConnection()
-			if p.editor != nil && msg.String() == "ctrl+c" {
+			if p.editor != nil && key == "ctrl+c" {
 				p.editor.answerEditor.notice = "已取消试登录。"
 				break
 			}
@@ -208,6 +226,9 @@ func (p *sshPrompt) connectionRows(inner, available int) []string {
 }
 
 func (p *sshPrompt) connectionView(background string, width, height int) string {
+	if h := p.connection.hostKey; h != nil {
+		return h.content(background)
+	}
 	panelWidth := min(width, 44)
 	border := width >= 18 && height >= 5
 	inner, available := panelWidth, height

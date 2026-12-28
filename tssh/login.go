@@ -793,11 +793,11 @@ func sshConnect(args *sshArgs) (*sshConnection, error) {
 
 	if childTerminal != nil {
 		childTerminal.target(param)
-		// Only the final host is initialized here. Jump hosts use their own
-		// sshParam and never share this collector.
-		if args.selectedAlias {
+		// Collect questions only for a trial login to the final host.
+		// Jump hosts use their own sshParam without a collector.
+		if args.captureLogin {
 			param.questions = &loginQuestions{Path: args.settings().configPath, Alias: args.Destination, User: param.user, Addr: param.addr}
-			if args.captureLogin && !param.questions.matches(args.settings()) {
+			if !param.questions.matches(args.settings()) {
 				return nil, fmt.Errorf("实际登录目标与表单不一致，请检查用户、地址、端口和命令行参数")
 			}
 		}

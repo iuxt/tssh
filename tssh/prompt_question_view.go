@@ -58,18 +58,8 @@ func (p *sshPrompt) questionPreview() (int, []string, int) {
 
 func (p *sshPrompt) questionFeedback() (string, string, string) {
 	q, d := p.picker.questions, p.picker
-	confirm := fitPromptActions(p.width, promptShortcut("Esc", "取消"), promptShortcut("Y", "确认"))
-	if d.clearing {
-		return "清除临时登录提示？", "已保存的规则不会改变。", confirm
-	}
-	if d.confirming {
-		return fmt.Sprintf("将优先于第 %d 题，继续？", q.Items[d.selected].Index), "已有规则会保留。", confirm
-	}
 	back, clear := promptShortcut("Esc", "返回"), promptShortcut("Ctrl+U", "清除")
-	retry := ""
-	if d.fromEditor {
-		retry = promptShortcut("Ctrl+R", "重新试登录")
-	}
+	retry := promptShortcut("Ctrl+R", "重新试登录")
 	if len(q.Items) == 0 {
 		return fmt.Sprintf("已跳过 %d 个提示", q.Skipped), "请在登录应答中按题号配置。", fitPromptActions(p.width, back, retry, clear)
 	}
@@ -106,17 +96,11 @@ func (p *sshPrompt) questionPickerView() tea.View {
 	var lines []string
 	if width < 24 || height < 10 {
 		lines = []string{status}
-		if !d.clearing && !d.confirming {
-			lines = append(lines, preview[offset:end]...)
-		}
+		lines = append(lines, preview[offset:end]...)
 		lines = append(lines, keys, hint)
 	} else {
 		w := width - 4
-		heading := " 上次登录提示"
-		if d.fromEditor {
-			heading = " 试登录提示"
-		}
-		title := promptColor(promptAccent, heading) + "  " + q.Alias
+		title := promptColor(promptAccent, " 试登录提示") + "  " + q.Alias
 		lines = append(lines, promptLineWithStatus(title, connectionText(q.User+"@"+q.Addr), width))
 		var body []string
 		if list > 0 {
@@ -136,10 +120,8 @@ func (p *sshPrompt) questionPickerView() tea.View {
 			}
 			if size >= 6 && w >= 52 && len(preview) == 1 && ansi.StringWidth(preview[0]) <= w-18 {
 				current, action := d.matches[d.selected].preview(q.Items[d.selected].Index)
-				if !d.clearing && !d.confirming {
-					item := q.Items[d.selected]
-					status = fmt.Sprintf("第 %d 题 · 出现 %d 次", item.Index, item.Count)
-				}
+				item := q.Items[d.selected]
+				status = fmt.Sprintf("第 %d 题 · 出现 %d 次", item.Index, item.Count)
 				body = append(body, "", editorSection("匹配预览", w), "",
 					promptColor(promptMuted, "  提示原文    ")+"「"+preview[0]+"」",
 					promptColor(promptMuted, "  当前规则    ")+current,

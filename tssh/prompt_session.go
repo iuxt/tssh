@@ -19,7 +19,14 @@ import (
 const promptSessionArg = "--tssh-prompt-session"
 const promptCaptureArg = "--tssh-prompt-capture"
 
+// A host key approval authorizes just the pending key, never terminal input.
+const (
+	grantTerminal  byte = 1
+	approveHostKey byte = 2
+)
+
 type sessionEvent struct {
+	HostKey   *hostKeyPrompt  `json:",omitempty"`
 	Target    string          `json:",omitempty"`
 	Terminal  bool            `json:",omitempty"`
 	Failure   string          `json:",omitempty"`
@@ -106,7 +113,7 @@ func (s *promptSession) resume() (int, bool, sessionEvent, error) {
 			defer term.Restore(fd, state)
 		}
 	}
-	if _, err := s.ack.Write([]byte{1}); err != nil {
+	if _, err := s.ack.Write([]byte{grantTerminal}); err != nil {
 		_ = s.cmd.Wait()
 		return kExitCodeLoginFailed, false, sessionEvent{Failure: "SSH 进程未能接管终端"}, nil
 	}
@@ -130,7 +137,7 @@ type sessionTerminal struct {
 	pending  strings.Builder
 	acquired bool
 	loggedIn bool
-	granted  chan struct{}
+	granted  chan byte
 	helperMu sync.Mutex
 	helpers  []*os.Process
 }
@@ -155,14 +162,18 @@ func openSessionPipes(capture bool) (*sessionTerminal, []byte, error) {
 }
 
 func newSessionTerminal(report, ready *os.File) *sessionTerminal {
-	t := &sessionTerminal{report: report, granted: make(chan struct{})}
+	t := &sessionTerminal{report: report, granted: make(chan byte)}
 	go func() {
+		defer ready.Close()
 		var ack [1]byte
-		_, err := io.ReadFull(ready, ack[:])
-		_ = ready.Close()
-		if err == nil && ack[0] == 1 {
-			close(t.granted)
-			return
+		for {
+			if _, err := io.ReadFull(ready, ack[:]); err != nil {
+				break
+			}
+			t.granted <- ack[0]
+			if ack[0] == grantTerminal {
+				return
+			}
 		}
 		// The prompt closed its pipe before handing over the terminal.
 		// Do not leave an external helper running after Esc.
@@ -220,6 +231,21 @@ func loginOutput(text string) error {
 	return err
 }
 
+// The mutex serializes host key requests (including jump hosts) with the
+// terminal handoff. After handoff the child owns the interactive prompt.
+func (t *sessionTerminal) askHostKey(prompt *hostKeyPrompt) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.acquired {
+		return false
+	}
+	t.send(sessionEvent{HostKey: prompt})
+	if <-t.granted != approveHostKey {
+		os.Exit(kExitCodeLoginFailed)
+	}
+	return true
+}
+
 func takeSessionTerminal() {
 	t := childTerminal
 	if t == nil {
@@ -231,7 +257,9 @@ func takeSessionTerminal() {
 		return
 	}
 	t.send(sessionEvent{Terminal: true})
-	<-t.granted
+	if <-t.granted != grantTerminal {
+		os.Exit(kExitCodeLoginFailed)
+	}
 	if isTerminal {
 		if err := setupVirtualTerminal(); err != nil {
 			t.send(sessionEvent{Failure: err.Error()})

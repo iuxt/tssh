@@ -53,6 +53,33 @@ func TestConnectionDialog(t *testing.T) {
 	require.Zero(t, p.connection.frame)
 }
 
+func TestHostShortcutsAfterSessionExit(t *testing.T) {
+	p, path := editorTestPrompt(t, sampleQuestionsConfig)
+	p.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	// Even an unexpected question event from a normal session must be ignored.
+	q := &loginQuestions{Path: path, Alias: "work", User: "test", Addr: "server:22"}
+	q.record(1, "private:", false)
+	for _, questions := range []*loginQuestions{nil, q} {
+		p.selected = p.currentHost()
+		p.connection = &connectionDialog{handoff: true}
+		p.finishConnection(p.selected.Alias, 0, sessionEvent{Questions: questions})
+
+		view := p.View().Content
+		lines := strings.Split(ansi.Strip(view), "\n")
+		footer := lines[len(lines)-2]
+		require.Contains(t, footer, "PgUp/Dn 调序")
+		require.Contains(t, footer, "F6 删除")
+		require.NotContains(t, view, "F7")
+		require.Nil(t, pressPrompt(p, "f7"))
+		require.Equal(t, view, p.View().Content)
+	}
+	require.NotContains(t, strings.Join(promptHelp(80), "\n"), "F7")
+	answerKeys(p, "e", "pgdown", "down", "down", "down")
+	require.NotContains(t, p.View().Content, "F7")
+	pressPrompt(p, "enter")
+	require.Contains(t, ansi.Strip(p.View().Content), "F7 试登录")
+}
+
 func TestConnectionSizeAndFailure(t *testing.T) {
 	p := newSSHPrompt(promptTestHosts(), "")
 	p.startSession = func(string) (*promptSession, error) { return nil, errors.New("无法启动\x1b[2J\r\nSSH") }

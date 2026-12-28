@@ -63,11 +63,10 @@ type sshPrompt struct {
 	startSession          func(string) (*promptSession, error)
 	startCapture          func(string, []byte) (*promptSession, error)
 	connection            *connectionDialog
-	questions             *loginQuestions
 	picker                *questionPicker
 	quit                  bool
 	editor                *hostConfigEditor
-	deleteDialog          *hostDeleteDialog
+	confirmDialog         *confirmationDialog
 	notice                string
 }
 
@@ -186,10 +185,11 @@ func (p *sshPrompt) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if p.connection != nil {
 		return p.updateConnection(msg)
 	}
-	if p.deleteDialog != nil {
-		return p.updateDeleteDialog(msg)
+	// Let the underlying view reflow on resize, but keep all input modal.
+	if _, resize := msg.(tea.WindowSizeMsg); p.confirmDialog != nil && !resize {
+		return p.updateConfirmation(msg)
 	}
-	if p.pickingQuestions() {
+	if p.picker != nil {
 		return p.updateQuestionPicker(msg)
 	}
 	if p.editor != nil {
@@ -244,10 +244,6 @@ func (p *sshPrompt) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "f4", "f5":
 			if !p.showShortcuts {
 				p.openEditor(key == "f4")
-			}
-		case "f7":
-			if !p.showShortcuts && !p.search && p.hasQuestions() {
-				p.openQuestionPicker()
 			}
 		case "delete", "f6":
 			if !p.search && !p.showShortcuts {
