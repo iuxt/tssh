@@ -1,4 +1,4 @@
-baseURL = 'https://iuxt.github.io/tssh/'
+baseURL = 'https://tssh.babudiu.com/'
 locale = 'zh-CN'
 defaultContentLanguage = 'zh-cn'
 title = 'tssh — 让终端连接更顺手'

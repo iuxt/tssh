@@ -57,7 +57,7 @@ jobs:
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
         run: |
           python3 scripts/build.py website \
-            --base-url "${PAGES_BASE_URL:-https://iuxt.github.io/tssh}/"
+            --base-url "${PAGES_BASE_URL:-https://tssh.babudiu.com}/"
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v4

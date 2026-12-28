@@ -35,6 +35,6 @@ hugo server --source website
 
 推送网站、版本文件或相关构建脚本的变更到 `main` 后，自动构建并部署；也可在 Actions 中手动运行。PR 只验证构建，不部署。部署步骤使用 Pages 返回的 `base_url`，兼容项目子路径与自定义域名。
 
-默认地址：https://iuxt.github.io/tssh/
+默认地址：https://tssh.babudiu.com/
 
 部署只需要 GitHub 自动提供的 `GITHUB_TOKEN`，无需额外密钥。修改域名后，需同步 `hugo.toml` 中的 `baseURL` 以保持本地生产构建地址一致。

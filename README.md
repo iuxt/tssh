@@ -2,7 +2,7 @@
 
 [![MIT License](https://img.shields.io/badge/license-MIT-green.svg?style=flat)](https://choosealicense.com/licenses/mit/)
 [![GitHub Release](https://img.shields.io/github/v/release/trzsz/trzsz-ssh)](https://github.com/trzsz/trzsz-ssh/releases)
-[![WebSite](https://img.shields.io/badge/WebSite-https%3A%2F%2Fiuxt.github.io%2Ftssh-blue?style=flat)](https://iuxt.github.io/tssh/)
+[![WebSite](https://img.shields.io/badge/WebSite-https%3A%2F%2Ftssh.babudiu.com-blue?style=flat)](https://tssh.babudiu.com/)
 [![中文文档](https://img.shields.io/badge/%E4%B8%AD%E6%96%87%E6%96%87%E6%A1%A3-https%3A%2F%2Ftrzsz.github.io%2Fcn%2Ftssh-blue?style=flat)](https://trzsz.github.io/cn/tssh)
 
 tssh 使用独立的 YAML 配置，支持常用 SSH 命令行选项、交互式主机管理和终端文件传输。
