@@ -18,26 +18,23 @@
       <div class="hero-note"><span>开源免费</span><i></i><span>跨平台</span><i></i><span>为命令行而生</span></div>
     </div>
     <div class="hero-visual">
-      <div class="terminal" aria-label="主机搜索交互演示">
-        <div class="terminal-titlebar"><span class="window-controls" aria-hidden="true"><i></i><i></i><i></i></span><span>tssh — 主机管理</span><span class="terminal-title-icon" aria-hidden="true">⌘</span></div>
-        <div class="terminal-body">
-          <div class="shell-command"><span>❯</span> tssh<span class="cursor" aria-hidden="true"></span></div>
-          <div class="tui-heading"><strong>● 我的主机</strong><span id="host-count">4 台主机</span></div>
-          <label class="terminal-search"><span aria-hidden="true">⌕</span><input id="host-search" type="search" placeholder="试试搜索「生产」或「dev」" autocomplete="off" aria-label="搜索演示主机"><kbd>/</kbd></label>
-          <div class="tui-columns">主机 / HOST</div>
-          <div id="host-list" class="host-list" aria-label="演示主机列表">
-            <button class="host-row selected" type="button" data-name="web-production" data-tags="生产 上海" data-address="192.0.2.10" data-user="deploy" aria-pressed="true"><span class="host-name"><b>›</b> web-production</span></button>
-            <button class="host-row" type="button" data-name="api-production" data-tags="生产 北京" data-address="192.0.2.20" data-user="deploy" aria-pressed="false"><span class="host-name"><b>›</b> api-production</span></button>
-            <button class="host-row" type="button" data-name="dev-workspace" data-tags="开发 本地" data-address="192.0.2.30" data-user="developer" aria-pressed="false"><span class="host-name"><b>›</b> dev-workspace</span></button>
-            <button class="host-row" type="button" data-name="homelab" data-tags="家庭 实验室" data-address="192.0.2.40" data-user="admin" aria-pressed="false"><span class="host-name"><b>›</b> homelab</span></button>
-          </div>
-          <p id="no-hosts" class="no-hosts" hidden>没有匹配的主机，换个关键词试试。</p>
-          <div class="host-detail" aria-live="polite"><span>连接详情</span><code id="host-detail">deploy@192.0.2.10:22</code><span class="detail-key">IdentityFile</span><code>~/.ssh/id_ed25519</code></div>
-          <div class="tui-footer"><span><kbd>↑↓</kbd> 选择</span><span><kbd>/</kbd> 搜索</span><span><kbd>esc</kbd> 清空</span></div>
-        </div>
+      <div id="hosts-panel" role="tabpanel" aria-labelledby="hosts-tab">
+        {{ partial "screenshot.html" (dict "name" "hosts" "alt" "tssh 登录界面，左侧选中 web01，右侧显示连接目标和配置来源") }}
       </div>
-      <div class="terminal-caption"><span class="caption-line"></span> 在这里试试搜索与选择<span class="demo-label">交互示意 · 非真实连接</span></div>
-      <div class="visual-stamp" aria-hidden="true">LESS FRICTION.<br>MORE FLOW.<span>↗</span></div>
+      <div id="search-panel" role="tabpanel" aria-labelledby="search-tab" hidden>
+        {{ partial "screenshot.html" (dict "name" "search" "alt" "输入“生产”后，11 台主机中有 8 台匹配，当前选中 api01" "lazy" true) }}
+      </div>
+      <div id="edit-panel" role="tabpanel" aria-labelledby="edit-tab" hidden>
+        {{ partial "screenshot.html" (dict "name" "edit" "alt" "编辑 web01 的基本连接设置，光标位于主机地址字段" "lazy" true) }}
+      </div>
+      <div class="screenshot-caption">
+        <div class="screenshot-tabs" role="tablist" aria-label="主机管理截图">
+          <button id="hosts-tab" type="button" role="tab" aria-selected="true" aria-controls="hosts-panel">主机列表</button>
+          <button id="search-tab" type="button" role="tab" aria-selected="false" aria-controls="search-panel" tabindex="-1">搜索筛选</button>
+          <button id="edit-tab" type="button" role="tab" aria-selected="false" aria-controls="edit-panel" tabindex="-1">编辑主机</button>
+        </div>
+        <span>点图放大 ↗</span>
+      </div>
     </div>
   </section>
   <div class="compatibility wrap"><span class="compatibility-label">无论你在哪个终端</span><div><span>macOS</span><span>Linux</span><span>Windows</span></div><span class="compatibility-end">一个工具，熟悉的工作流 <span aria-hidden="true">↵</span></span></div>
@@ -48,8 +45,28 @@
   </section>
 
   <section id="workflow" class="workflow section" aria-labelledby="workflow-title">
-    <div class="wrap workflow-layout"><div class="workflow-copy"><p class="eyebrow">02 / STAY IN YOUR FLOW</p><h2 id="workflow-title">连接之后，<br>依然顺手。</h2><p>不用为了传个文件打断思路。<br>在当前 SSH 会话里，<br>让文件来去自如。</p><div class="transfer-tabs" role="tablist" aria-label="文件传输示例"><button id="upload-tab" type="button" role="tab" aria-selected="true" aria-controls="upload-panel" tabindex="0">上传文件 <span aria-hidden="true">↗</span></button><button id="download-tab" type="button" role="tab" aria-selected="false" aria-controls="download-panel" tabindex="-1">下载文件 <span aria-hidden="true">↙</span></button></div><p class="transfer-note">远端需安装 trzsz；rz / sz 还需本地安装 lrzsz。</p></div>
-    <div class="transfer-terminal"><div class="transfer-top"><span class="status-dot"></span> SSH SESSION <span>~/workspace</span></div><div id="upload-panel" role="tabpanel" aria-labelledby="upload-tab"><p class="transfer-comment"># 在远程服务器中，运行上传命令</p><pre><span class="prompt">deploy@web-production</span> <span class="muted">~ $</span> trz</pre><div class="file-transfer"><span class="file-icon" aria-hidden="true">↥</span><div><strong>release.tar.gz</strong><span>选择本地文件 → 传到远端当前目录</span></div><span class="file-check" aria-hidden="true">✓</span></div><div class="progress-track"><div></div></div><div class="progress-meta"><span>示例文件 · 上传完成</span><span>100%</span></div><p class="transfer-result"><span>✓</span> 文件已就位，继续你的工作。</p></div><div id="download-panel" role="tabpanel" aria-labelledby="download-tab" hidden><p class="transfer-comment"># 在远程服务器中，运行下载命令</p><pre><span class="prompt">deploy@web-production</span> <span class="muted">~ $</span> tsz app.log</pre><div class="file-transfer"><span class="file-icon" aria-hidden="true">↧</span><div><strong>app.log</strong><span>选择本地目录 ← 从远端保存文件</span></div><span class="file-check" aria-hidden="true">✓</span></div><div class="progress-track"><div></div></div><div class="progress-meta"><span>示例文件 · 下载完成</span><span>100%</span></div><p class="transfer-result"><span>✓</span> 日志已保存，排查更顺手。</p></div><div class="transfer-bottom">trzsz + Zmodem<span>传输流程示意</span></div></div></div>
+    <div class="wrap workflow-layout">
+      <div class="workflow-copy">
+        <p class="eyebrow">02 / STAY IN YOUR FLOW</p>
+        <h2 id="workflow-title">连接之后，<br>依然顺手。</h2>
+        <p>不用为了传个文件打断思路。<br>在当前 SSH 会话里，<br>让文件来去自如。</p>
+        <div class="screenshot-tabs" role="tablist" aria-label="文件传输截图">
+          <button id="upload-tab" type="button" role="tab" aria-selected="true" aria-controls="upload-panel">上传文件 <span aria-hidden="true">↗</span></button>
+          <button id="download-tab" type="button" role="tab" aria-selected="false" aria-controls="download-panel" tabindex="-1">下载文件 <span aria-hidden="true">↙</span></button>
+        </div>
+        <p class="transfer-note">远端需安装 trzsz；rz / sz 还需本地安装 lrzsz。</p>
+      </div>
+      <div class="transfer-screenshots">
+        <div id="upload-panel" role="tabpanel" aria-labelledby="upload-tab">
+          {{ partial "screenshot.html" (dict "name" "upload" "alt" "trz 接收 release.tar.gz，随后用 du 查看磁盘占用" "lazy" true) }}
+          <p>在远端运行 <code>trz</code>，选择本地文件，上传到远端当前目录。</p>
+        </div>
+        <div id="download-panel" role="tabpanel" aria-labelledby="download-tab" hidden>
+          {{ partial "screenshot.html" (dict "name" "download" "alt" "运行 tsz app.log 后，日志已保存到本地 Downloads 目录" "lazy" true) }}
+          <p>在远端运行 <code>tsz app.log</code>，将日志下载到本地。</p>
+        </div>
+      </div>
+    </div>
   </section>
 
   <section id="start" class="start section wrap" aria-labelledby="start-title"><div class="section-heading"><div><p class="eyebrow">03 / READY WHEN YOU ARE</p><h2 id="start-title">下一次连接，<br>从 tssh 开始。</h2></div><p class="section-intro">下载适合你系统的版本，<br>或用 Go 从源码构建。</p></div>

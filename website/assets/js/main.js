@@ -1,42 +1,4 @@
-// This browser demo uses illustrative hosts and never opens a connection.
 (() => {
-  const search = document.querySelector('#host-search');
-  const rows = [...document.querySelectorAll('.host-row')];
-  const detail = document.querySelector('#host-detail');
-  const selectHost = row => {
-    rows.forEach(host => {
-      const selected = host === row;
-      host.classList.toggle('selected', selected);
-      host.setAttribute('aria-pressed', String(selected));
-    });
-    detail.textContent = row ? `${row.dataset.user}@${row.dataset.address}:22` : '—';
-  };
-  rows.forEach(row => row.addEventListener('click', () => selectHost(row)));
-  const filter = () => {
-    const term = search.value.trim().toLocaleLowerCase();
-    rows.forEach(row => { row.hidden = !`${row.dataset.name} ${row.dataset.tags}`.toLocaleLowerCase().includes(term); });
-    const visible = rows.filter(row => !row.hidden);
-    document.querySelector('#host-count').textContent = `${visible.length} 台主机`;
-    document.querySelector('#no-hosts').hidden = visible.length > 0;
-    if (!visible.some(row => row.classList.contains('selected'))) selectHost(visible[0]);
-  };
-  search.addEventListener('input', filter);
-  document.querySelector('.terminal').addEventListener('keydown', event => {
-    if (event.key === 'Escape') { search.value = ''; filter(); search.focus(); }
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      const visible = rows.filter(row => !row.hidden);
-      if (!visible.length) return;
-      event.preventDefault();
-      const index = visible.findIndex(row => row.classList.contains('selected'));
-      const direction = event.key === 'ArrowDown' ? 1 : -1;
-      selectHost(visible[(index + direction + visible.length) % visible.length]);
-    }
-  });
-  document.addEventListener('keydown', event => {
-    if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.target.closest('input, textarea, [contenteditable="true"]')) {
-      event.preventDefault(); search.focus();
-    }
-  });
   document.querySelectorAll('[role="tablist"]').forEach(tablist => {
     const tabs = [...tablist.querySelectorAll('[role="tab"]')];
     const activate = tab => tabs.forEach(item => {

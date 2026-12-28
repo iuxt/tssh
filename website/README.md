@@ -25,9 +25,10 @@ hugo server --source website
 - `assets/VERSION`：首页页脚版本，由仓库根目录的 `VERSION` 同步。
 - `layouts/home.html`：首页结构与其他中文文案。
 - `assets/css/main.css`：响应式样式，支持减少动态效果的系统设置。
-- `assets/js/main.js`：示意主机搜索、键盘选择、示例切换、命令复制。
+- `assets/js/main.js`：截图和安装方式切换、命令复制。
+- `static/screenshots/`：官网和仓库根目录 README 共用的终端截图，点击可查看原图。
 
-终端中的地址采用文档示例地址，页面不会进行 SSH 连接。文件传输为流程示意，下载入口指向本仓库 Releases。
+主机列表、搜索和编辑截图来自运行示例配置的 tssh。上传和下载截图来自本机 SSH 会话中实际执行的 `trz` 和 `tsz`。更新截图时请使用独立的示例配置，避免包含私人主机、用户名和路径。网页本身不会发起 SSH 连接。
 
 ## GitHub Pages
 

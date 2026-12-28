@@ -1,0 +1,5 @@
+{{ $path := printf "screenshots/%s.png" .name }}
+{{ $size := images.Config (printf "static/%s" $path) }}
+<a class="screenshot" href="{{ $path | relURL }}" target="_blank" rel="noopener" title="在新标签页查看原图">
+  <img src="{{ $path | relURL }}" width="{{ $size.Width }}" height="{{ $size.Height }}" alt="{{ .alt }}"{{ if .lazy }} loading="lazy"{{ end }}>
+</a>

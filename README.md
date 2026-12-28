@@ -7,6 +7,8 @@
 
 tssh 使用独立的 YAML 配置，支持常用 SSH 命令行选项、交互式主机管理和终端文件传输。
 
+![tssh 登录界面，左侧选中 web01，右侧显示连接地址、用户和配置来源](website/static/screenshots/hosts.png)
+
 ### 为什么做
 
 - 服务器太多，记不住所有别名，`tssh` 内置登录界面，支持搜索和选择服务器登录。
@@ -89,6 +91,8 @@ tssh 会把生效的连接选项写入临时 OpenSSH 配置，供系统 `ssh` �
 
 - 登录界面默认使用简体中文，支持中文别名和分组标签搜索。宽屏并排显示主机列表与连接详情，列表显示主机名称和地址。窄屏自动切换为紧凑列表，按 `v` 可查看选中主机的详情。
 
+  ![按 / 输入“生产”，筛选出 8 台匹配的主机，当前选中 api01](website/static/screenshots/search.png)
+
 - 主机列表按配置顺序平铺，每台主机只显示一次；`tags` 标签用于搜索筛选。滚轮可浏览指针所在的列表、详情或帮助，也可在编辑表单中切换字段，在转发规则页中切换规则。鼠标点击不触发操作。
 
 - 键盘操作适用于受支持系统上的 ANSI 终端；鼠标操作取决于终端的鼠标事件上报。旧 Windows 输入回退模式禁用鼠标捕获，保留键盘操作。构建验证范围、终端条件与实机验证步骤见 [TUI 兼容性评估](docs/tui-compatibility.md)。
@@ -96,6 +100,8 @@ tssh 会把生效的连接选项写入临时 OpenSSH 配置，供系统 `ssh` �
 - 在非搜索模式下，按 `n` 新增主机，按 `e` 编辑选中主机。表单支持别名、地址、用户、端口、分组标签、私钥、密码与密码命令、认证选项、跳板机与代理命令、代理与端口转发、超时与保活、主机密钥检查、压缩（仅 OpenSSH 主连接支持）、终端与远程命令，以及 trzsz、Zmodem、拖拽上传开关与上传命令（trz / rz）、剪贴板、终端日志和默认传输目录。
 
 - 新建和编辑主机时，宽屏左侧显示分组，右侧显示当前组的配置项和当前值。窄屏在表头显示当前分组。按 `PgUp` / `PgDn` 切换分组。移动光标时，底部会显示当前字段的选项名和填写提示。改动过的字段用 `*` 标记，密码和密码命令不显示原值。
+
+  ![编辑 web01 的基本连接设置，光标位于主机地址字段](website/static/screenshots/edit.png)
 
 - 表单中用 `Tab` / `Shift+Tab` 或 `↑↓` 切换字段，`Enter` 移到下一项或打开登录应答、转发规则，`←→` / `Home` / `End` 移动输入光标，`Ctrl+U` 清空当前项，`Ctrl+S` 保存，`Esc` 放弃更改。私钥可用 `Ctrl+N` 添加一行或直接粘贴多行。含空格的路径直接填写，无需额外加引号。保存成功后清空筛选并选中已保存主机。
 
@@ -169,7 +175,13 @@ tssh 会把生效的连接选项写入临时 OpenSSH 配置，供系统 `ssh` �
 
 - `trz / tsz` 功能默认开启。服务器需要安装 `trzsz`，本地只需要 `tssh`。
 
-- 使用 `tssh` 登录服务器后，执行 `trz`，在弹出的文件选择框中选择本地文件，上传到服务器当前目录；执行 `tsz /path/to/file`，选择本地保存目录，下载服务器上的文件。多个文件可用 `tsz file1 file2`，目录可用 `trz -d` 上传或 `tsz -d /path/to/directory` 下载。
+- 使用 `tssh` 登录服务器后，执行 `trz` **上传文件**。在弹出的文件选择框中选择本地文件，文件会上传到服务器当前目录。上传整个目录可用 `trz -d`。
+
+  ![trz 接收 release.tar.gz，随后用 du 查看上传的文件大小](website/static/screenshots/upload.png)
+
+- 执行 `tsz /path/to/file` **下载文件**，然后选择本地保存目录。下载多个文件可用 `tsz file1 file2`，下载整个目录可用 `tsz -d /path/to/directory`。
+
+  ![运行 tsz app.log 后，日志已保存到本地 Downloads 目录](website/static/screenshots/download.png)
 
 - `transfer.upload_path` 设置上传起始目录，`transfer.download_path` 设置自动保存目录。设置 `transfer.trzsz` 为 `false` 可以禁用，也可以在命令行中使用 `-o EnableTrzsz=no`。这里和下文的点号表示 YAML 嵌套层级，具体写法见 [示例](config.example.yaml)。
 
