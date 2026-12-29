@@ -13,14 +13,15 @@ def build_binaries(output, *, tssh_only=False):
     suffix = ".exe" if goos == "windows" else ""
     output.mkdir(parents=True, exist_ok=True)
 
-    subprocess.run(["go", "build", "-o", str(output / f"tssh{suffix}"), "."], cwd=ROOT, check=True)
+    build = ["go", "build", "-trimpath", "-ldflags=-s -w", "-o"]
+    subprocess.run([*build, str(output / f"tssh{suffix}"), "."], cwd=ROOT, check=True)
     if tssh_only:
         return
 
     transfer_module = ROOT / "third_party/trzsz-go"
     for name in ("trz", "tsz", "trzsz"):
         subprocess.run(
-            ["go", "build", "-o", str(output / f"{name}{suffix}"), f"./cmd/{name}"],
+            [*build, str(output / f"{name}{suffix}"), f"./cmd/{name}"],
             cwd=transfer_module,
             check=True,
         )

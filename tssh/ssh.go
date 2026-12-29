@@ -309,9 +309,6 @@ func (c *sshConnection) forceExit(code int, msg string) {
 	c.exited = true
 	if enableWarningLogging {
 		if isTerminal && c.tty {
-			if isRunningTmuxIntegration() {
-				detachTmuxIntegration()
-			}
 			_, _ = os.Stderr.Write([]byte("\n\r")) // make the top message still visible after exiting
 		}
 		warning("%s", msg)
@@ -338,8 +335,8 @@ func (c *sshConnection) forceExit(code int, msg string) {
 			}
 
 			debug("force exit due to normal exit timeout")
-			_, _ = doWithTimeout(func() (int, error) { cleanupOnClose(); return 0, nil }, 50*time.Millisecond)
-			_, _ = doWithTimeout(func() (int, error) { cleanupOnExit(); return 0, nil }, 300*time.Millisecond)
+			_ = doWithTimeout(func() error { cleanupOnClose(); return nil }, 50*time.Millisecond)
+			_ = doWithTimeout(func() error { cleanupOnExit(); return nil }, 300*time.Millisecond)
 			if enableDebugLogging {
 				cleanupDebugResources()
 			}
@@ -498,8 +495,7 @@ func (c *sshClientWrapper) Close() error {
 	c.stop(false)
 	// Close the target before tearing down the transports it depends on.
 	defer c.cleanup()
-	_, err := doWithTimeout(func() (int, error) { return 0, c.client.Close() }, 300*time.Millisecond)
-	return err
+	return doWithTimeout(c.client.Close, 300*time.Millisecond)
 }
 
 func (c *sshClientWrapper) NewSession() (SshSession, error) {

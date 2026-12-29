@@ -35,6 +35,7 @@ python3 scripts/build.py tssh
 
 - `./build.sh` 只构建 `tssh` 到 `~/OneDrive/bin/`。GitHub Actions 发布包仍包含 `tssh`、`trz` 和 `tsz`。
 - `./scripts/build.py` 构建 `tssh`、`trz`、`tsz` 和 `trzsz` 到 `dist/bin/`；`./scripts/build.py website` 构建官网到 `website/public/`。使用 `all` 构建两者，使用 `--output` 指定输出目录。
+- 本地构建脚本默认使用 `-trimpath -ldflags="-s -w"`，去除本机源码路径、符号表和调试信息。需要保留调试信息时，可运行 `go build -o dist/bin/tssh-debug .`。
 - 根目录 `VERSION` 的变更推送到 `main` 后，GitHub Actions 会自动构建、创建 `v<版本>` 标签并发布到 GitHub Releases。也可以用 `./scripts/deploy.py` 手动推送发布标签，使用 `--dry-run` 预览。官网随 `main` 的相关变更由 GitHub Pages 部署。
 
 ### 源码结构

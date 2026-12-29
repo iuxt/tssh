@@ -590,7 +590,8 @@ func (filter *TrzszFilter) uploadDragFiles(dragInfo *dragFilesInfo) {
 			}
 		}
 		_ = writeAll(filter.serverIn, []byte(fmt.Sprintf("send -t %%%s 0x3\r", dragInfo.tmuxPaneID)))
-		time.Sleep(300 * time.Millisecond) // sleep a bit longer to avoid iTerm2 receiving %begin/%end
+		// Allow extra time to filter the tmux %begin/%end reply to the interrupt.
+		time.Sleep(300 * time.Millisecond)
 	} else {
 		_ = writeAll(filter.serverIn, []byte{0x03})
 	}

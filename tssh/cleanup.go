@@ -25,7 +25,6 @@ SOFTWARE.
 package tssh
 
 import (
-	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -91,26 +90,15 @@ func runCleanup(funcs []func()) {
 	}
 }
 
-func doWithTimeout[T any](task func() (T, error), timeout time.Duration) (T, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	done := make(chan struct {
-		ret T
-		err error
-	}, 1)
-	go func() {
-		ret, err := task()
-		done <- struct {
-			ret T
-			err error
-		}{ret, err}
-		close(done)
-	}()
+func doWithTimeout(task func() error, timeout time.Duration) error {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	done := make(chan error, 1) // Let the task finish even if the caller times out.
+	go func() { done <- task() }()
 	select {
-	case <-ctx.Done():
-		var ret T
-		return ret, fmt.Errorf("timeout exceeded %v", timeout)
-	case res := <-done:
-		return res.ret, res.err
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return fmt.Errorf("timeout exceeded %v", timeout)
 	}
 }

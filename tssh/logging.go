@@ -325,13 +325,6 @@ func debug(format string, a ...any) {
 	msg := fmt.Sprintf(format, a...)
 	buf := fmt.Appendf(nil, "\r\033[0;36mdebug:\033[0m %s\033[K\r\n", msg)
 
-	if isRunningTmuxIntegration() {
-		paneId, _ := getTmuxPaneIdAndColumns()
-		if logToTmuxIntegration(buf, paneId) {
-			return
-		}
-	}
-
 	if tmuxDebugPaneInited.CompareAndSwap(false, true) {
 		initTmuxDebugPane()
 	}
@@ -370,33 +363,14 @@ func warning(format string, a ...any) {
 		debug("warning: "+format, a...)
 	}
 
-	var paneId string
-	tmux := isRunningTmuxIntegration()
-	if tmux {
-		paneId, terminalWidth = getTmuxPaneIdAndColumns()
-		if terminalWidth <= 0 {
-			terminalWidth = int(currentTerminalWidth.Load())
-		}
-	}
-
 	msgWidth := ansi.StringWidth(msg)
 	if msgWidth > terminalWidth {
 		msg = lipgloss.NewStyle().Foreground(blackColor).Background(yellowColor).Render(ansi.Truncate(msg, terminalWidth, ""))
 	} else {
 		msg = lipgloss.NewStyle().Foreground(blackColor).Width(terminalWidth).Background(yellowColor).Render(msg)
 	}
-	var buf bytes.Buffer
-	buf.WriteString(ansi.SaveCurrentCursorPosition)
-	buf.WriteString(ansi.CursorHomePosition)
-	buf.WriteString(msg)
-	buf.WriteString(ansi.EraseLineRight)
-	buf.WriteString(ansi.RestoreCurrentCursorPosition)
-
-	if tmux && logToTmuxIntegration(buf.Bytes(), paneId) {
-		return
-	}
-
-	_, _ = os.Stderr.Write(buf.Bytes())
+	_, _ = os.Stderr.WriteString(ansi.SaveCurrentCursorPosition + ansi.CursorHomePosition +
+		msg + ansi.EraseLineRight + ansi.RestoreCurrentCursorPosition)
 }
 
 // delayWarning delays printing the warning message to improve its visibility.

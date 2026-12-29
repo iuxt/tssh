@@ -28,7 +28,6 @@ import (
 	"path/filepath"
 	"unsafe"
 
-	"github.com/trzsz/iterm2"
 	"golang.org/x/sys/windows"
 )
 
@@ -59,8 +58,4 @@ func isRemoteSshEnv(pid int) bool {
 		pid = int(pbi.InheritedFromUniqueProcessId)
 	}
 	return false
-}
-
-func getIterm2Session() *iterm2.Session {
-	return nil
 }

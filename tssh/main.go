@@ -53,7 +53,6 @@ const (
 	kExitCodeForceExit            = 204
 	kExitCodeKeepAlive            = 205
 	kExitCodeSignalKill           = 206
-	kExitCodeTmuxDetach           = 207
 )
 
 func runSSH(args *sshArgs, dest string) (int, error) {

@@ -141,6 +141,23 @@ func TestRemoteExitDuringStdinForward(t *testing.T) {
 	require.Zero(t, code)
 }
 
+func TestDoWithTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require.NoError(t, doWithTimeout(func() error { return nil }, time.Second))
+		require.ErrorIs(t, doWithTimeout(func() error { return io.ErrClosedPipe }, time.Second), io.ErrClosedPipe)
+
+		release := make(chan struct{})
+		defer close(release)
+		start := time.Now()
+		err := doWithTimeout(func() error {
+			<-release
+			return nil
+		}, time.Second)
+		require.EqualError(t, err, "timeout exceeded 1s")
+		require.Equal(t, time.Second, time.Since(start))
+	})
+}
+
 type blockedStdinClient struct {
 	SshClient
 	input *io.PipeReader

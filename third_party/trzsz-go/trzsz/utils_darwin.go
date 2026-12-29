@@ -35,7 +35,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func getParentWindowID() any {
+func getParentWindowID() int {
 	pid := getParentPid()
 	for range 1000 {
 		kinfo, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
@@ -47,11 +47,6 @@ func getParentWindowID() any {
 		case 0:
 			return 0
 		case 1:
-			name := kinfo.Proc.P_comm[:]
-			idx := bytes.IndexByte(name, '\x00')
-			if idx > 0 && bytes.HasPrefix(name[:idx], []byte("iTerm")) {
-				return "iTerm2"
-			}
 			return pid
 		default:
 			pid = int(ppid)
