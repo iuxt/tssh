@@ -5,6 +5,8 @@ import (
 	"slices"
 
 	"gopkg.in/yaml.v3"
+
+	"trzsz-ssh/internal/configfile"
 )
 
 func (p *sshPrompt) openDeleteDialog() {
@@ -37,7 +39,7 @@ func (p *sshPrompt) openDeleteDialog() {
 }
 
 func (p *sshPrompt) deleteHost(doc *hostConfigDocument, index int, alias string) error {
-	content, err := doc.change(func(hosts *yaml.Node) error {
+	content, err := configfile.EditHosts(doc.original, func(hosts *yaml.Node) error {
 		hosts.Content = slices.Delete(hosts.Content, index, index+1)
 		return nil
 	})

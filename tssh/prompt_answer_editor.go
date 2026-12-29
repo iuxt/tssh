@@ -8,6 +8,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"gopkg.in/yaml.v3"
+
+	"trzsz-ssh/internal/configfile"
 )
 
 // Keep the original YAML node associated with its rule after deletions.
@@ -62,14 +64,14 @@ func (e *hostConfigEditor) answerSummary() string {
 
 func (e *hostConfigEditor) writeAnswers(host *yaml.Node) error {
 	if e.answers == nil {
-		return setYAML(host, "answers", nil)
+		return configfile.Set(host, "answers", nil)
 	}
-	seq := yamlChild(host, "answers")
+	seq := configfile.Child(host, "answers")
 	if seq == nil {
-		if err := setYAML(host, "answers", []yamlAnswer{}); err != nil {
+		if err := configfile.Set(host, "answers", []yamlAnswer{}); err != nil {
 			return err
 		}
-		seq = yamlChild(host, "answers")
+		seq = configfile.Child(host, "answers")
 	}
 	if len(seq.Content) == 0 {
 		seq.Style = 0
@@ -94,12 +96,12 @@ func (e *hostConfigEditor) writeAnswers(host *yaml.Node) error {
 			if f.after != "" {
 				value = f.after
 			}
-			if err := setYAML(node, f.key, value); err != nil {
+			if err := configfile.Set(node, f.key, value); err != nil {
 				return err
 			}
 			if f.key == "question" && strings.ContainsAny(f.after, "\r\n\t") {
 				// Keep control whitespace literal across flow mappings and CRLF files.
-				question := yamlChild(node, "question")
+				question := configfile.Child(node, "question")
 				question.Value, question.Style = f.after, yaml.DoubleQuotedStyle
 			}
 		}

@@ -323,13 +323,13 @@ func controlMasterArgs(param *sshParam, configPath string) []string {
 		cmdArgs = append(cmdArgs, "-i", identity)
 	}
 	for _, b := range args.DynamicForward.binds {
-		cmdArgs = append(cmdArgs, "-D", b.argument)
+		cmdArgs = append(cmdArgs, "-D", b.Argument)
 	}
 	for _, f := range args.LocalForward.cfgs {
-		cmdArgs = append(cmdArgs, "-L", f.argument)
+		cmdArgs = append(cmdArgs, "-L", f.Argument)
 	}
 	for _, f := range args.RemoteForward.cfgs {
-		cmdArgs = append(cmdArgs, "-R", f.argument)
+		cmdArgs = append(cmdArgs, "-R", f.Argument)
 	}
 
 	for key, values := range args.Option.options {

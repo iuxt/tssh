@@ -5,6 +5,8 @@ import (
 	"slices"
 
 	"gopkg.in/yaml.v3"
+
+	"trzsz-ssh/internal/configfile"
 )
 
 func (p *sshPrompt) reorderHost(direction int) {
@@ -25,7 +27,7 @@ func (p *sshPrompt) reorderHost(direction int) {
 	var updated *tsshConfig
 	if err == nil {
 		var content []byte
-		content, err = doc.change(func(hosts *yaml.Node) error {
+		content, err = configfile.EditHosts(doc.original, func(hosts *yaml.Node) error {
 			i, j := doc.index(host.Alias), doc.index(neighbor.Alias)
 			if i < 0 || j < 0 {
 				return fmt.Errorf("主机不存在")

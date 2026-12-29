@@ -31,201 +31,21 @@ import (
 	"io"
 	"net"
 	"os"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"trzsz-ssh/internal/forward"
 )
 
-type bindCfg struct {
-	argument string
-	addr     *string
-	port     int
-}
-
-func (b *bindCfg) String() string {
-	return b.argument
-}
-
-type forwardCfg struct {
-	argument string
-	bindAddr *string
-	bindPort int
-	destHost string
-	destPort int
-}
-
-func (f *forwardCfg) String() string {
-	return f.argument
-}
-
-var portOnlyRegexp = regexp.MustCompile(`^\d+$`)
-var ipv6AndPortRegexp = regexp.MustCompile(`^\[([:\da-fA-F]+)\]:(\d+)$`)
-var doubleIPv6Regexp = regexp.MustCompile(`^\[([:\da-fA-F]+)\]:(\d+):\[([:\da-fA-F]+)\]:(\d+)$`)
-var firstIPv6Regexp = regexp.MustCompile(`^\[([:\da-fA-F]+)\]:(\d+):([^:]+):(\d+)$`)
-var secondIPv6Regexp = regexp.MustCompile(`^([^:]+)?:(\d+):\[([:\da-fA-F]+)\]:(\d+)$`)
-var middleIPv6Regexp = regexp.MustCompile(`^(\d+):\[([:\da-fA-F]+)\]:(\d+)$`)
-var unixSocketRegexp = regexp.MustCompile(`^\/.+$`)
-
-func parseBindCfg(str string) (*bindCfg, error) {
-	str = strings.TrimSpace(str)
-
-	newBindArg := func(addr *string, port string) (*bindCfg, error) {
-		p, err := strconv.ParseUint(port, 10, 16)
-		if err != nil {
-			return nil, fmt.Errorf("invalid bind specification [%s]: %v", str, err)
-		}
-		return &bindCfg{str, addr, int(p)}, nil
-	}
-
-	if portOnlyRegexp.MatchString(str) {
-		return newBindArg(nil, str)
-	}
-
-	tokens := strings.Split(str, "/")
-	if len(tokens) == 2 && portOnlyRegexp.MatchString(tokens[1]) {
-		return newBindArg(&tokens[0], tokens[1])
-	}
-
-	match := ipv6AndPortRegexp.FindStringSubmatch(str)
-	if len(match) == 3 {
-		return newBindArg(&match[1], match[2])
-	}
-
-	tokens = strings.Split(str, ":")
-	if len(tokens) == 2 && portOnlyRegexp.MatchString(tokens[1]) {
-		return newBindArg(&tokens[0], tokens[1])
-	}
-
-	if unixSocketRegexp.MatchString(str) {
-		return &bindCfg{str, &str, -1}, nil
-	}
-
-	return nil, fmt.Errorf("invalid bind specification: %s", str)
-}
-
-func parseForwardCfg(param *sshParam, str string) (*forwardCfg, error) {
+func parseForwardCfg(param *sshParam, str string) (*forward.Rule, error) {
 	expandedStr, err := expandTokens(str, param, "%CdhijkLlnpru")
 	if err != nil {
 		return nil, fmt.Errorf("expand forwarding config [%s] failed: %v", str, err)
 	}
-	return parseForwardEndpoints(str, expandedStr)
-}
-
-func parseForwardEndpoints(str, expandedStr string) (*forwardCfg, error) {
-	tokens := strings.Fields(expandedStr)
-	if len(tokens) != 2 {
-		return nil, fmt.Errorf("invalid forwarding config: %s", str)
-	}
-
-	bindCfg, err := parseBindCfg(tokens[0])
-	if err != nil {
-		return nil, fmt.Errorf("invalid forwarding config: %s", str)
-	}
-
-	newForwardCfg := func(host string, port string) (*forwardCfg, error) {
-		dPort, err := strconv.ParseUint(port, 10, 16)
-		if err != nil {
-			return nil, fmt.Errorf("invalid forwarding config [%s]: %v", str, err)
-		}
-		return &forwardCfg{str, bindCfg.addr, bindCfg.port, host, int(dPort)}, nil
-	}
-
-	dest := tokens[1]
-	tokens = strings.Split(dest, "/")
-	if len(tokens) == 2 && portOnlyRegexp.MatchString(tokens[1]) {
-		return newForwardCfg(tokens[0], tokens[1])
-	}
-
-	match := ipv6AndPortRegexp.FindStringSubmatch(dest)
-	if len(match) == 3 {
-		return newForwardCfg(match[1], match[2])
-	}
-
-	tokens = strings.Split(dest, ":")
-	if len(tokens) == 2 && portOnlyRegexp.MatchString(tokens[1]) {
-		return newForwardCfg(tokens[0], tokens[1])
-	}
-
-	if unixSocketRegexp.MatchString(dest) {
-		return &forwardCfg{str, bindCfg.addr, bindCfg.port, dest, -1}, nil
-	}
-
-	return nil, fmt.Errorf("invalid forwarding config: %s", str)
-}
-
-func parseForwardArg(str string) (*forwardCfg, error) {
-	str = strings.TrimSpace(str)
-
-	newForwardCfg := func(bindAddr *string, bindPort *string, destHost string, destPort *string) (*forwardCfg, error) {
-		bPort, dPort := -1, -1
-		if bindPort != nil {
-			v, err := strconv.ParseUint(*bindPort, 10, 16)
-			if err != nil {
-				return nil, fmt.Errorf("invalid forwarding specification [%s]: %v", str, err)
-			}
-			bPort = int(v)
-		}
-		if destPort != nil {
-			v, err := strconv.ParseUint(*destPort, 10, 16)
-			if err != nil {
-				return nil, fmt.Errorf("invalid forwarding specification [%s]: %v", str, err)
-			}
-			dPort = int(v)
-		}
-		return &forwardCfg{str, bindAddr, int(bPort), destHost, int(dPort)}, nil
-	}
-
-	tokens := strings.Split(str, "/")
-	if len(tokens) == 3 && portOnlyRegexp.MatchString(tokens[0]) && portOnlyRegexp.MatchString(tokens[2]) {
-		return newForwardCfg(nil, &tokens[0], tokens[1], &tokens[2])
-	}
-	if len(tokens) == 4 && portOnlyRegexp.MatchString(tokens[1]) && portOnlyRegexp.MatchString(tokens[3]) {
-		return newForwardCfg(&tokens[0], &tokens[1], tokens[2], &tokens[3])
-	}
-
-	match := doubleIPv6Regexp.FindStringSubmatch(str)
-	if len(match) == 5 {
-		return newForwardCfg(&match[1], &match[2], match[3], &match[4])
-	}
-	match = firstIPv6Regexp.FindStringSubmatch(str)
-	if len(match) == 5 {
-		return newForwardCfg(&match[1], &match[2], match[3], &match[4])
-	}
-	match = secondIPv6Regexp.FindStringSubmatch(str)
-	if len(match) == 5 {
-		return newForwardCfg(&match[1], &match[2], match[3], &match[4])
-	}
-	match = middleIPv6Regexp.FindStringSubmatch(str)
-	if len(match) == 4 {
-		return newForwardCfg(nil, &match[1], match[2], &match[3])
-	}
-
-	tokens = strings.Split(str, ":")
-	if len(tokens) == 3 && portOnlyRegexp.MatchString(tokens[0]) && portOnlyRegexp.MatchString(tokens[2]) {
-		return newForwardCfg(nil, &tokens[0], tokens[1], &tokens[2])
-	}
-	if len(tokens) == 4 && portOnlyRegexp.MatchString(tokens[1]) && portOnlyRegexp.MatchString(tokens[3]) {
-		return newForwardCfg(&tokens[0], &tokens[1], tokens[2], &tokens[3])
-	}
-
-	if len(tokens) == 2 && portOnlyRegexp.MatchString(tokens[0]) && unixSocketRegexp.MatchString(tokens[1]) {
-		return newForwardCfg(nil, &tokens[0], tokens[1], nil)
-	}
-	if len(tokens) == 3 && portOnlyRegexp.MatchString(tokens[1]) && unixSocketRegexp.MatchString(tokens[2]) {
-		return newForwardCfg(&tokens[0], &tokens[1], tokens[2], nil)
-	}
-	if len(tokens) == 3 && portOnlyRegexp.MatchString(tokens[2]) && unixSocketRegexp.MatchString(tokens[0]) {
-		return newForwardCfg(&tokens[0], nil, tokens[1], &tokens[2])
-	}
-	if len(tokens) == 2 && unixSocketRegexp.MatchString(tokens[0]) && unixSocketRegexp.MatchString(tokens[1]) {
-		return newForwardCfg(&tokens[0], nil, tokens[1], nil)
-	}
-
-	return nil, fmt.Errorf("invalid forwarding specification: %s", str)
+	return forward.ParseEndpoints(str, expandedStr)
 }
 
 func isGatewayPorts(args *sshArgs) bool {
@@ -294,11 +114,11 @@ func stdioForward(args *sshArgs, client SshClient, addr string) error {
 	return nil
 }
 
-func localForward(sshConn *sshConnection, f *forwardCfg, gateway bool, timeout time.Duration, unlinkUnix bool, bindMask int) error {
+func localForward(sshConn *sshConnection, f *forward.Rule, gateway bool, timeout time.Duration, unlinkUnix bool, bindMask int) error {
 	return localForwardTCP(sshConn, f, gateway, timeout, unlinkUnix, bindMask)
 }
 
-func remoteForward(sshConn *sshConnection, f *forwardCfg, gateway bool, timeout time.Duration) error {
+func remoteForward(sshConn *sshConnection, f *forward.Rule, gateway bool, timeout time.Duration) error {
 	return remoteForwardTCP(sshConn, f, gateway, timeout)
 }
 
@@ -329,7 +149,7 @@ func sshPortForward(sshConn *sshConnection) error {
 		}
 	}
 	for _, s := range getAllOptionConfig(args, "DynamicForward") {
-		b, err := parseBindCfg(s)
+		b, err := forward.ParseBind(s)
 		if err != nil {
 			warning("parse dynamic forwarding failed: %v", err)
 			if exitOnFailure {

@@ -187,29 +187,6 @@ type loginResources struct {
 	onClose    []func()
 }
 
-func runCleanup(funcs []func()) {
-	for i := len(funcs) - 1; i >= 0; i-- {
-		funcs[i]()
-	}
-}
-
-// Library log levels are scoped to the connection, independent of the CLI.
-func (args *sshArgs) debug(format string, values ...any) {
-	if args.library == nil {
-		debug(format, values...)
-	} else if args.Debug {
-		fmt.Fprintf(os.Stderr, "debug: "+format+"\n", values...)
-	}
-}
-
-func (args *sshArgs) warning(format string, values ...any) {
-	if args.library == nil {
-		warning(format, values...)
-	} else if !args.quiet {
-		fmt.Fprintf(os.Stderr, "Warning: "+format+"\n", values...)
-	}
-}
-
 func (args *sshArgs) onDisconnect(f func()) {
 	if r := args.library; r != nil {
 		r.onClose = append(r.onClose, f)

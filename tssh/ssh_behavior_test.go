@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
+
+	"trzsz-ssh/internal/forward"
 )
 
 func newExitStatusTestClient(t *testing.T, requestType string, status uint32) SshClient {
@@ -219,11 +221,11 @@ func TestExitOnForwardFailure(t *testing.T) {
 	defer occupied.Close()
 	bindAddr := "127.0.0.1"
 	port := occupied.Addr().(*net.TCPAddr).Port
-	forward := &forwardCfg{
-		argument: "127.0.0.1:" + strconv.Itoa(port) + ":127.0.0.1:22",
-		bindAddr: &bindAddr, bindPort: port, destHost: "127.0.0.1", destPort: 22,
+	rule := &forward.Rule{
+		Argument: "127.0.0.1:" + strconv.Itoa(port) + ":127.0.0.1:22",
+		BindAddr: &bindAddr, BindPort: port, DestHost: "127.0.0.1", DestPort: 22,
 	}
-	args := &sshArgs{Destination: "test-host", LocalForward: forwardArgs{cfgs: []*forwardCfg{forward}},
+	args := &sshArgs{Destination: "test-host", LocalForward: forwardArgs{cfgs: []*forward.Rule{rule}},
 		Option: sshOption{options: map[string][]string{"exitonforwardfailure": {"yes"}}}}
 	connection := &sshConnection{param: &sshParam{args: args}}
 	require.Error(t, sshPortForward(connection))

@@ -26,15 +26,11 @@ package tssh
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
-	"math"
-	"net"
 	"os"
 	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,27 +40,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const (
-	kExitCodeArgsInvalid          = 11
-	kExitCodeUserConfig           = 12
-	kExitCodeSetupWinVT           = 13
-	kExitCodeNoDestHost           = 14
-	kExitCodeBackground           = 15
-	kExitCodeLoginFailed          = 16
-	kExitCodeIoFwFailed           = 17
-	kExitCodeSubFwFailed          = 18
-	kExitCodeStartFailed          = 19
-	kExitCodeShellFailed          = 20
-	kExitCodeStdinFailed          = 21
-	kExitCodeTransferFilterFailed = 22
-	kExitCodeOpenSession          = 23
-	kExitCodeForwardFailed        = 24
-	kExitCodeToolsError           = 101
-	kExitCodeConsoleKill          = 203
-	kExitCodeForceExit            = 204
-	kExitCodeKeepAlive            = 205
-	kExitCodeSignalKill           = 206
-	kExitCodeTmuxDetach           = 207
+var (
+	yellowColor = lipgloss.Color("3")
+	blackColor  = lipgloss.Color("16")
 )
 
 var debugLogFile *os.File
@@ -83,7 +61,62 @@ var stdinInputChan atomic.Pointer[chan []byte]
 
 var enableDebugLogging bool = false
 var enableWarningLogging bool = true
-var currentTerminalWidth atomic.Int32
+
+func setupLogLevel(args *sshArgs) func() {
+	if args.library != nil {
+		if !args.Debug {
+			switch strings.ToLower(getOptionConfig(args, "LogLevel")) {
+			case "quiet", "fatal":
+				args.quiet = true
+			case "verbose", "debug", "debug1", "debug2", "debug3":
+				args.Debug = true
+			}
+		}
+		return func() {}
+	}
+	previousDebug, previousWarning := enableDebugLogging, enableWarningLogging
+	reset := func() {
+		if enableDebugLogging != previousDebug {
+			enableDebugLogging = previousDebug
+		}
+		if enableWarningLogging != previousWarning {
+			enableWarningLogging = previousWarning
+		}
+	}
+	if args.Debug {
+		enableDebugLogging, enableWarningLogging = true, true
+		return reset
+	}
+	switch strings.ToLower(getOptionConfig(args, "LogLevel")) {
+	case "quiet", "fatal":
+		enableDebugLogging, enableWarningLogging = false, false
+	case "error", "info":
+		enableDebugLogging, enableWarningLogging = false, true
+	case "verbose", "debug", "debug1", "debug2", "debug3":
+		enableDebugLogging, enableWarningLogging = true, true
+		if !previousDebug {
+			debug("tssh version: %s", getTsshVersion())
+		}
+	}
+	return reset
+}
+
+// Library log levels are scoped to the connection, independent of the CLI.
+func (args *sshArgs) debug(format string, values ...any) {
+	if args.library == nil {
+		debug(format, values...)
+	} else if args.Debug {
+		fmt.Fprintf(os.Stderr, "debug: "+format+"\n", values...)
+	}
+}
+
+func (args *sshArgs) warning(format string, values ...any) {
+	if args.library == nil {
+		warning(format, values...)
+	} else if !args.quiet {
+		fmt.Fprintf(os.Stderr, "Warning: "+format+"\n", values...)
+	}
+}
 
 func initDebugLogFile() bool {
 	debugWriteMutex.Lock()
@@ -380,189 +413,4 @@ func delayWarning(delayTime time.Duration, format string, a ...any) {
 		time.Sleep(delayTime)
 		warning(format, a...)
 	}()
-}
-
-func isFileExist(path string) bool {
-	stat, _ := os.Stat(path)
-	if stat == nil {
-		return false
-	}
-	return !stat.IsDir()
-}
-
-func canReadFile(path string) bool {
-	file, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	_ = file.Close()
-	return true
-}
-
-func doWithTimeout[T any](task func() (T, error), timeout time.Duration) (T, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	done := make(chan struct {
-		ret T
-		err error
-	}, 1)
-	go func() {
-		ret, err := task()
-		done <- struct {
-			ret T
-			err error
-		}{ret, err}
-		close(done)
-	}()
-	select {
-	case <-ctx.Done():
-		var ret T
-		return ret, fmt.Errorf("timeout exceeded %v", timeout)
-	case res := <-done:
-		return res.ret, res.err
-	}
-}
-
-var runningInRemoteSshOnce sync.Once
-var runningInRemoteSshFlag atomic.Bool
-
-func isRunningInRemoteSsh() bool {
-	runningInRemoteSshOnce.Do(func() {
-		runningInRemoteSshFlag.Store(isRemoteSshEnv(os.Getpid()))
-	})
-	return runningInRemoteSshFlag.Load()
-}
-
-func convertSshTime(str string) (uint32, error) {
-	if str == "" {
-		return 0, fmt.Errorf("empty time string")
-	}
-
-	var total uint32
-	for i := 0; i < len(str); {
-		start := i
-		// parse integer
-		for i < len(str) && str[i] >= '0' && str[i] <= '9' {
-			i++
-		}
-		if start == i {
-			return 0, fmt.Errorf("invalid char '%c' at position %d", str[i], i)
-		}
-
-		val64, err := strconv.ParseUint(str[start:i], 10, 32)
-		if err != nil {
-			return 0, fmt.Errorf("value overflow at position %d", start)
-		}
-		val := uint32(val64)
-
-		// determine multiplier
-		multiplier := uint32(1)
-		if i < len(str) {
-			switch str[i] {
-			case 's', 'S':
-				multiplier = 1
-			case 'm', 'M':
-				multiplier = 60
-			case 'h', 'H':
-				multiplier = 60 * 60
-			case 'd', 'D':
-				multiplier = 24 * 60 * 60
-			case 'w', 'W':
-				multiplier = 7 * 24 * 60 * 60
-			default:
-				return 0, fmt.Errorf("invalid time unit '%c'", str[i])
-			}
-			i++
-		}
-
-		// check overflow
-		if val != 0 && multiplier > math.MaxUint32/val {
-			return 0, fmt.Errorf("time value overflow")
-		}
-		val *= multiplier
-		if total > math.MaxUint32-val {
-			return 0, fmt.Errorf("total seconds overflow")
-		}
-		total += val
-	}
-
-	return total, nil
-}
-
-func lookupHostWithTimeout(host string, timeout time.Duration) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
-	if err != nil {
-		return nil, err
-	}
-	return addrs, nil
-}
-
-func wildcardToRegexp(pattern string) string {
-	var buf strings.Builder
-	for _, c := range pattern {
-		switch c {
-		case '*':
-			buf.WriteString(".*")
-		case '?':
-			buf.WriteByte('.')
-		case '(', ')', '[', ']', '{', '}', '.', '+', ',', '-', '^', '$', '|', '\\':
-			buf.WriteByte('\\')
-			buf.WriteRune(c)
-		default:
-			buf.WriteRune(c)
-		}
-	}
-	return buf.String()
-}
-
-// newFileUnlinker returns a thread-safe, idempotent cleanup function
-// that closes the provided resource and safely unlinks the Unix socket file.
-func newFileUnlinker(path string, closer io.Closer) func() error {
-	var once sync.Once
-	var closeErr error
-
-	// Snapshot the file information at creation time to prevent
-	// accidental unlinking if the file is replaced later.
-	createdInfo, err := os.Lstat(path)
-	if err != nil {
-		warning("stat created file [%s] failed: %v", path, err)
-	}
-
-	cleanup := func() error {
-		once.Do(func() {
-			// 1. Close the resource first.
-			if closer != nil {
-				closeErr = closer.Close()
-			}
-
-			// 2. If we couldn't get the initial stat, it's unsafe to unlink.
-			if createdInfo == nil {
-				return
-			}
-
-			// 3. Verify the file identity (Inode check) before unlinking.
-			currentInfo, err := os.Lstat(path)
-			if err != nil { // File might already be gone, which is fine.
-				return
-			}
-			if !os.SameFile(createdInfo, currentInfo) {
-				debug("file [%s] replaced since creation; skipping unlink", path)
-				return
-			}
-
-			// 4. Perform the actual unlinking.
-			if err := os.Remove(path); err != nil {
-				warning("unlink file [%s] failed: %v", path, err)
-				return
-			}
-			debug("unlink file [%s] successful", path)
-		})
-		return closeErr
-	}
-
-	// Return the cleanup function to be used with defer.
-	return cleanup
 }

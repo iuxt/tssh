@@ -27,172 +27,34 @@ package tssh
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strings"
-	"sync"
-	"syscall"
-	"time"
 
-	"github.com/mattn/go-isatty"
 	"github.com/trzsz/go-arg"
-	"golang.org/x/crypto/ssh"
 )
 
-func setTerminalTitle(title string) {
-	fmt.Fprintf(os.Stderr, "\033]0;%s\007", title)
-}
-
-func background(args *sshArgs, dest string) (bool, error) {
-	if v := os.Getenv("TRZSZ-SSH-BACKGROUND"); v == "TRUE" {
-		return false, nil
-	}
-
-	var newArgs []string
-	if args.selectedAlias {
-		// Carry the selection separately, just like foreground prompt sessions.
-		newArgs = append([]string{os.Args[0], sessionProcessArg, dest}, os.Args[1:]...)
-	} else {
-		var err error
-		newArgs, err = replaceOrAppendDest(os.Args, args.Destination, dest)
-		if err != nil {
-			return true, err
-		}
-	}
-	exePath := getExePath(newArgs[0])
-
-	cmd := exec.Command(exePath, newArgs[1:]...)
-	cmd.Args = newArgs
-	cmd.Env = append(os.Environ(), "TRZSZ-SSH-BACKGROUND=TRUE")
-	cmd.Stderr = os.Stderr
-
-	if err := cmd.Start(); err != nil {
-		return true, fmt.Errorf("run in background failed: %v", err)
-	}
-	return true, nil
-}
-
-func getExePath(defaultPath string) string {
-	if path, err := os.Executable(); err == nil {
-		return path
-	}
-	return defaultPath
-}
-
-// replaceOrAppendDest returns a new args slice where the destination is replaced or appended.
-// Returns an error if it cannot safely replace the existing destination.
-func replaceOrAppendDest(args []string, oldDest, newDest string) ([]string, error) {
-	newArgs := make([]string, len(args))
-	copy(newArgs, args)
-
-	if oldDest == "" {
-		// No existing destination, append the new one
-		newArgs = append(newArgs, newDest)
-	} else if oldDest != newDest {
-		// Replace old destination
-		idx := -1
-		count := 0
-		for i, arg := range newArgs {
-			if arg == oldDest {
-				idx = i
-				count++
-			}
-		}
-		if count != 1 {
-			return nil, fmt.Errorf("don't know how to replace the destination: %s => %s", oldDest, newDest)
-		}
-		newArgs[idx] = newDest
-	}
-
-	return newArgs, nil
-}
-
-var onExitFuncs []func()
-var onExitMutex sync.Mutex
-
-func cleanupOnExit() {
-	onExitMutex.Lock()
-	defer onExitMutex.Unlock()
-	for i := len(onExitFuncs) - 1; i >= 0; i-- { // close proxy clients in order
-		onExitFuncs[i]()
-	}
-	onExitFuncs = nil
-}
-
-func addOnExitFunc(f func()) {
-	onExitMutex.Lock()
-	defer onExitMutex.Unlock()
-	onExitFuncs = append(onExitFuncs, f)
-}
-
-var onCloseFuncs []func()
-var onCloseMutex sync.Mutex
-
-func cleanupOnClose() {
-	onCloseMutex.Lock()
-	defer onCloseMutex.Unlock()
-	for i := len(onCloseFuncs) - 1; i >= 0; i-- {
-		onCloseFuncs[i]()
-	}
-	onCloseFuncs = nil
-}
-
-func addOnCloseFunc(f func()) {
-	onCloseMutex.Lock()
-	defer onCloseMutex.Unlock()
-	onCloseFuncs = append(onCloseFuncs, f)
-}
-
-var isTerminal bool = isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
-
-const sessionProcessArg = "--tssh-session-process"
-
-// Run the session in a separate process so even a blocked SSH stdin reader or
-// a forced session exit releases the terminal before the host prompt resumes.
-func sessionCommand(argv []string, mode, selectedDest string) *exec.Cmd {
-	cmd := exec.Command(getExePath(os.Args[0]), append([]string{mode, selectedDest}, argv...)...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return cmd
-}
-
-func sessionSignals() chan os.Signal {
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGTERM, syscall.SIGHUP, os.Interrupt)
-	return signals
-}
-
-func waitSessionProcess(cmd *exec.Cmd, signals <-chan os.Signal, capture bool) (code int, interrupted bool, err error) {
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	for {
-		select {
-		case err := <-done:
-			if err == nil {
-				return 0, false, nil
-			}
-			if exit, ok := err.(*exec.ExitError); ok {
-				if code := exit.ExitCode(); code >= 0 {
-					return code, false, nil
-				}
-				return kExitCodeSignalKill, false, nil
-			}
-			return kExitCodeLoginFailed, false, err
-		case sig := <-signals:
-			if isRunningOnOldWindows.Load() && sig == os.Interrupt {
-				continue
-			}
-			_ = cmd.Process.Signal(sig)
-			if capture {
-				// A jump host's control master or a key helper may consume
-				// the interrupt and fall back to another login method.
-				timer := time.AfterFunc(time.Second, func() { _ = cmd.Process.Kill() })
-				defer timer.Stop()
-			}
-			<-done
-			return kExitCodeSignalKill, !(capture && sig == os.Interrupt), nil
-		}
-	}
-}
+const (
+	kExitCodeArgsInvalid          = 11
+	kExitCodeUserConfig           = 12
+	kExitCodeSetupWinVT           = 13
+	kExitCodeNoDestHost           = 14
+	kExitCodeBackground           = 15
+	kExitCodeLoginFailed          = 16
+	kExitCodeIoFwFailed           = 17
+	kExitCodeSubFwFailed          = 18
+	kExitCodeStartFailed          = 19
+	kExitCodeShellFailed          = 20
+	kExitCodeStdinFailed          = 21
+	kExitCodeTransferFilterFailed = 22
+	kExitCodeOpenSession          = 23
+	kExitCodeForwardFailed        = 24
+	kExitCodeToolsError           = 101
+	kExitCodeConsoleKill          = 203
+	kExitCodeForceExit            = 204
+	kExitCodeKeepAlive            = 205
+	kExitCodeSignalKill           = 206
+	kExitCodeTmuxDetach           = 207
+)
 
 func runSSH(args *sshArgs, dest string) (int, error) {
 	if args.Background {
@@ -222,7 +84,7 @@ func promptAfterDirectSession(args sshArgs) bool {
 	return tty
 }
 
-// TrzMain is the main function of tssh program.
+// TsshMain runs the command-line client and returns its exit status.
 func TsshMain(argv []string) int {
 	var selectedDest string
 	capture := len(argv) >= 2 && argv[0] == promptCaptureArg
@@ -390,240 +252,4 @@ func TsshMain(argv []string) int {
 		}
 		prompt.finishConnection(dest, code, final)
 	}
-}
-
-func sshStart(args *sshArgs) (int, error) {
-	// ssh login
-	sshConn, err := sshConnect(args)
-	if err != nil {
-		return kExitCodeLoginFailed, err
-	}
-	defer func() {
-		cleanupOnClose()
-		sshConn.Close()
-	}()
-
-	takeSessionTerminal()
-	if childTerminal != nil {
-		childTerminal.loggedIn = true
-		if q := sshConn.param.questions; q != nil && !sshConn.param.control && (len(q.Items) > 0 || q.Skipped > 0) {
-			childTerminal.send(sessionEvent{Questions: q})
-			sshConn.param.questions = nil
-		}
-		_ = childTerminal.report.Close()
-	}
-	if args.captureLogin {
-		return 0, nil
-	}
-
-	// execute local command if necessary
-	execLocalCommand(sshConn.param)
-
-	// handle signals
-	handleExitSignals(sshConn)
-
-	// stdio forward
-	if args.StdioForward != "" {
-		if err = stdioForward(args, sshConn.client, args.StdioForward); err != nil {
-			return kExitCodeIoFwFailed, err
-		}
-		return 0, nil
-	}
-
-	// request subsystem
-	if args.Subsystem {
-		code, err := subsystemForward(sshConn.client, sshConn.cmd)
-		if err != nil {
-			return kExitCodeSubFwFailed, err
-		}
-		return code, nil
-	}
-
-	// ssh port forwarding
-	if !sshConn.param.control {
-		if err := sshPortForward(sshConn); err != nil {
-			return kExitCodeForwardFailed, err
-		}
-	}
-
-	// not executing remote command
-	if args.NoCommand {
-		_ = sshConn.client.Wait()
-		return 0, nil
-	}
-
-	// open ssh session
-	if err = openSession(sshConn); err != nil {
-		return kExitCodeOpenSession, err
-	}
-
-	// ssh agent forward
-	if !sshConn.param.control {
-		sshAgentForward(sshConn)
-	}
-
-	// x11 forward
-	sshX11Forward(sshConn)
-
-	// set terminal title
-	switch strings.ToLower(getOptionConfig(args, "SetTerminalTitle")) {
-	case "yes", "true":
-		setTerminalTitle(args.Destination)
-	}
-
-	// enable waypipe
-	if err := enableWaypipe(sshConn); err != nil {
-		warning("waypipe may not be working properly: %v", err)
-	}
-
-	// run command or start shell
-	if sshConn.cmd != "" {
-		if err := sshConn.session.Start(sshConn.cmd); err != nil {
-			return kExitCodeStartFailed, fmt.Errorf("start command [%s] failed: %v", sshConn.cmd, err)
-		}
-	} else {
-		if err := sshConn.session.Shell(); err != nil {
-			return kExitCodeShellFailed, fmt.Errorf("start shell failed: %v", err)
-		}
-	}
-
-	// execute expect interactions if necessary
-	execExpectInteractions(sshConn)
-
-	// make stdin raw
-	if isTerminal && sshConn.tty {
-		state, err := makeStdinRaw()
-		if err != nil {
-			return kExitCodeStdinFailed, err
-		}
-		addOnExitFunc(func() { resetStdin(state) })
-		defer resetStdin(state)
-	}
-
-	// setup transfer filter if necessary
-	if err := setupTransferFilter(sshConn); err != nil {
-		return kExitCodeTransferFilterFailed, err
-	}
-
-	// forward standard input output
-	stopTerminalKeepAlive := setupTerminalKeepAlive(sshConn)
-	defer stopTerminalKeepAlive()
-	closeSessionLog := setupSessionLogging(sshConn)
-	defer closeSessionLog()
-	forwardStdio(sshConn)
-
-	// cleanup and wait for exit
-	code := sshConn.waitUntilExit()
-	stopTerminalKeepAlive()
-	if args.Background {
-		_ = sshConn.client.Wait()
-	}
-
-	// wait for the output
-	outputWaitGroup.Wait()
-	debug("ssh session output wait completed")
-	return code, nil
-}
-
-func execLocalCommand(param *sshParam) {
-	if strings.ToLower(getOptionConfig(param.args, "PermitLocalCommand")) != "yes" {
-		return
-	}
-	localCmd := getOptionConfig(param.args, "LocalCommand")
-	if localCmd == "" {
-		return
-	}
-	expandedCmd, err := expandTokens(localCmd, param, "%CdfHhIijKkLlnprTtu")
-	if err != nil {
-		warning("expand LocalCommand [%s] failed: %v", localCmd, err)
-		return
-	}
-	resolvedCmd := param.args.settings().resolveHomeDir(expandedCmd)
-	debug("exec local command: %s", resolvedCmd)
-
-	argv, err := splitCommandLine(resolvedCmd)
-	if err != nil || len(argv) == 0 {
-		warning("split local command [%s] failed: %v", resolvedCmd, err)
-		return
-	}
-	if enableDebugLogging {
-		for i, arg := range argv {
-			debug("local command argv[%d] = %s", i, arg)
-		}
-	}
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		warning("exec local command [%s] failed: %v", resolvedCmd, err)
-	}
-}
-
-func openSession(sshConn *sshConnection) (err error) {
-	// new session
-	sshConn.session, err = sshConn.client.NewSession()
-	if err != nil {
-		return fmt.Errorf("new session for [%s] failed: %v", sshConn.param.args.Destination, err)
-	}
-
-	// session input and output
-	sshConn.serverIn, err = sshConn.session.StdinPipe()
-	if err != nil {
-		return fmt.Errorf("stdin pipe for [%s] failed: %v", sshConn.param.args.Destination, err)
-	}
-	sshConn.serverOut, err = sshConn.session.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("stdout pipe for [%s] failed: %v", sshConn.param.args.Destination, err)
-	}
-	sshConn.serverErr, err = sshConn.session.StderrPipe()
-	if err != nil {
-		return fmt.Errorf("stderr pipe for [%s] failed: %v", sshConn.param.args.Destination, err)
-	}
-
-	// send and set env
-	term, err := sendAndSetEnv(sshConn.param.args, sshConn.session)
-	if err != nil {
-		return err
-	}
-
-	if !sshConn.tty {
-		return nil
-	}
-
-	// Forced PTYs also work with redirected stdin, which has no window size.
-	width, height := 80, 24
-	if isTerminal {
-		width, height, err = getTerminalSize()
-		if err != nil {
-			return fmt.Errorf("get terminal size for [%s] failed: %v", sshConn.param.args.Destination, err)
-		}
-	}
-	if err := sshConn.session.RequestPty(term, height, width, ssh.TerminalModes{}); err != nil {
-		return fmt.Errorf("request pty for [%s] failed: %v", sshConn.param.args.Destination, err)
-	}
-
-	return nil
-}
-
-func handleExitSignals(sshConn *sshConnection) {
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan,
-		syscall.SIGTERM, // Default signal for the kill command
-		syscall.SIGHUP,  // Terminal closed (System reboot/shutdown)
-		os.Interrupt,    // Ctrl+C signal
-	)
-	go func() {
-		for sig := range sigChan {
-			if enableDebugLogging && debugCleanuped.Load() {
-				_, _ = os.Stderr.WriteString("\r\n")
-				os.Exit(kExitCodeSignalKill)
-			}
-			if isRunningOnOldWindows.Load() && sig.String() == "interrupt" {
-				continue
-			}
-			sshConn.forceExit(kExitCodeSignalKill, fmt.Sprintf("Exit due to signal [%v] from the operating system", sig))
-			break
-		}
-	}()
 }

@@ -1,6 +1,6 @@
 //go:build !windows
 
-package tssh
+package configfile
 
 import (
 	"os"
@@ -8,20 +8,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func tryConfigLock(file *os.File) error {
+func tryLock(file *os.File) error {
 	for {
 		err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		switch err {
 		case unix.EINTR:
 			continue
 		case unix.EWOULDBLOCK:
-			return errConfigBusy
+			return errBusy
 		default:
 			return err
 		}
 	}
 }
 
-func releaseConfigLock(file *os.File) {
+func releaseLock(file *os.File) {
 	_ = file.Close()
 }

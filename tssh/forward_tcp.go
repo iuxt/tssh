@@ -39,6 +39,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/trzsz/go-socks5"
+
+	"trzsz-ssh/internal/forward"
 )
 
 // OpenSSH's default StreamLocalBindMask.
@@ -140,8 +142,8 @@ func listenOnLocalTCP(gateway bool, addr *string, port, name string, unlinkUnix 
 	return
 }
 
-func listenOnRemoteTCP(gateway bool, client SshClient, f *forwardCfg) (listeners []net.Listener) {
-	addr, port := f.bindAddr, strconv.Itoa(f.bindPort)
+func listenOnRemoteTCP(gateway bool, client SshClient, f *forward.Rule) (listeners []net.Listener) {
+	addr, port := f.BindAddr, strconv.Itoa(f.BindPort)
 	listen := func(network, address string) {
 		listener, err := client.Listen(network, address)
 		if err != nil {
@@ -186,7 +188,7 @@ func (d sshResolver) Resolve(ctx context.Context, name string) (context.Context,
 	return ctx, []byte{}, nil
 }
 
-func dynamicForward(sshConn *sshConnection, b *bindCfg, gateway bool, timeout time.Duration, unlinkUnix bool, bindMask int) error {
+func dynamicForward(sshConn *sshConnection, b *forward.Bind, gateway bool, timeout time.Duration, unlinkUnix bool, bindMask int) error {
 	var dialError = errors.New("DIAL_ERROR_" + uuid.NewString())
 	server, err := socks5.New(&socks5.Config{
 		Resolver: &sshResolver{},
@@ -210,7 +212,7 @@ func dynamicForward(sshConn *sshConnection, b *bindCfg, gateway bool, timeout ti
 	}
 
 	name := fmt.Sprintf("dynamic forwarding [%v]", b)
-	listeners := listenOnLocalTCP(gateway, b.addr, strconv.Itoa(b.port), name, unlinkUnix, bindMask)
+	listeners := listenOnLocalTCP(gateway, b.Addr, strconv.Itoa(b.Port), name, unlinkUnix, bindMask)
 	if len(listeners) == 0 {
 		return fmt.Errorf("%s could not listen locally", name)
 	}
@@ -256,18 +258,18 @@ func dynamicForward(sshConn *sshConnection, b *bindCfg, gateway bool, timeout ti
 	return nil
 }
 
-func localForwardTCP(sshConn *sshConnection, f *forwardCfg, gateway bool, timeout time.Duration, unlinkUnix bool, bindMask int) error {
+func localForwardTCP(sshConn *sshConnection, f *forward.Rule, gateway bool, timeout time.Duration, unlinkUnix bool, bindMask int) error {
 	var remoteNet, remoteAddr string
-	if f.destPort == -1 && strings.HasPrefix(f.destHost, "/") {
+	if f.DestPort == -1 && strings.HasPrefix(f.DestHost, "/") {
 		remoteNet = "unix"
-		remoteAddr = f.destHost
+		remoteAddr = f.DestHost
 	} else {
 		remoteNet = "tcp"
-		remoteAddr = joinHostPort(f.destHost, strconv.Itoa(f.destPort))
+		remoteAddr = joinHostPort(f.DestHost, strconv.Itoa(f.DestPort))
 	}
 
 	name := fmt.Sprintf("local forwarding [%v]", f)
-	listeners := listenOnLocalTCP(gateway, f.bindAddr, strconv.Itoa(f.bindPort), name, unlinkUnix, bindMask)
+	listeners := listenOnLocalTCP(gateway, f.BindAddr, strconv.Itoa(f.BindPort), name, unlinkUnix, bindMask)
 	if len(listeners) == 0 {
 		return fmt.Errorf("%s could not listen locally", name)
 	}
@@ -277,14 +279,14 @@ func localForwardTCP(sshConn *sshConnection, f *forwardCfg, gateway bool, timeou
 	return nil
 }
 
-func remoteForwardTCP(sshConn *sshConnection, f *forwardCfg, gateway bool, timeout time.Duration) error {
+func remoteForwardTCP(sshConn *sshConnection, f *forward.Rule, gateway bool, timeout time.Duration) error {
 	var localNet, localAddr string
-	if f.destPort == -1 && strings.HasPrefix(f.destHost, "/") {
+	if f.DestPort == -1 && strings.HasPrefix(f.DestHost, "/") {
 		localNet = "unix"
-		localAddr = f.destHost
+		localAddr = f.DestHost
 	} else {
 		localNet = "tcp"
-		localAddr = joinHostPort(f.destHost, strconv.Itoa(f.destPort))
+		localAddr = joinHostPort(f.DestHost, strconv.Itoa(f.DestPort))
 	}
 
 	name := fmt.Sprintf("remote forwarding [%v]", f)

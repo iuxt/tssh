@@ -28,6 +28,8 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+
+	"trzsz-ssh/internal/forward"
 )
 
 type sshOption struct {
@@ -39,11 +41,11 @@ type multiStr struct {
 }
 
 type bindArgs struct {
-	binds []*bindCfg
+	binds []*forward.Bind
 }
 
 type forwardArgs struct {
-	cfgs []*forwardCfg
+	cfgs []*forward.Rule
 }
 
 type sshArgs struct {
@@ -142,7 +144,7 @@ func (v *multiStr) UnmarshalText(b []byte) error {
 }
 
 func (a *bindArgs) UnmarshalText(b []byte) error {
-	bind, err := parseBindCfg(string(b))
+	bind, err := forward.ParseBind(string(b))
 	if err != nil {
 		return err
 	}
@@ -151,7 +153,7 @@ func (a *bindArgs) UnmarshalText(b []byte) error {
 }
 
 func (f *forwardArgs) UnmarshalText(b []byte) error {
-	arg, err := parseForwardArg(string(b))
+	arg, err := forward.ParseArg(string(b))
 	if err != nil {
 		return err
 	}

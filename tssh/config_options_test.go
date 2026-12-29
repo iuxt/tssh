@@ -25,10 +25,37 @@ SOFTWARE.
 package tssh
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestSplitOptionConfigValueWindowsKnownHostsPaths(t *testing.T) {
+	paths, err := splitOptionConfigValue(`D:\a\tssh\known_hosts "C:\Program Files\ssh\known_hosts"`,
+		"UserKnownHostsFile", "windows")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"D:/a/tssh/known_hosts", "C:/Program Files/ssh/known_hosts"}, paths)
+
+	paths, err = splitOptionConfigValue(`D:\a\tssh\known_hosts`, "GlobalKnownHostsFile", "windows")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"D:/a/tssh/known_hosts"}, paths)
+}
+
+func TestWindowsKnownHostsPathFromConfig(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires native Windows path handling")
+	}
+	previous := userConfig
+	defer func() { userConfig = previous }()
+
+	config, err := parseConfig([]byte("version: 1\nhosts: [{name: test-host, user_known_hosts_files: ['C:\\Users\\test\\known_hosts']}]"))
+	require.NoError(t, err)
+	userConfig = &tsshConfig{config: config}
+	args := &sshArgs{Destination: "test-host"}
+	assert.Equal(t, []string{"C:/Users/test/known_hosts"}, getOptionConfigSplits(args, "UserKnownHostsFile"))
+}
 
 func TestConvertSshTime(t *testing.T) {
 	assert := assert.New(t)

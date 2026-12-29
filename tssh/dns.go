@@ -25,10 +25,12 @@ SOFTWARE.
 package tssh
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func lookupDnsSrv(name string) (string, string, error) {
@@ -42,4 +44,15 @@ func lookupDnsSrv(name string) (string, string, error) {
 	host := strings.TrimRight(addrs[0].Target, ".")
 	port := addrs[0].Port
 	return host, strconv.Itoa(int(port)), nil
+}
+
+func lookupHostWithTimeout(host string, timeout time.Duration) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	return addrs, nil
 }

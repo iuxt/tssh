@@ -30,6 +30,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/trzsz/go-arg"
+
+	"trzsz-ssh/internal/forward"
 )
 
 func TestSshArgs(t *testing.T) {
@@ -147,7 +149,8 @@ func TestForwardArgs(t *testing.T) {
 		assert.Nil(err)
 		err = p.Parse([]string{"-D", argument})
 		assert.Nil(err)
-		assert.Equal(sshArgs{DynamicForward: bindArgs{[]*bindCfg{{argument, address, port}}}}, args)
+		bind := &forward.Bind{Argument: argument, Addr: address, Port: port}
+		assert.Equal(sshArgs{DynamicForward: bindArgs{binds: []*forward.Bind{bind}}}, args)
 	}
 	assertDynamicForward := func(argument string, address string, port int) {
 		t.Helper()
@@ -172,10 +175,13 @@ func TestForwardArgs(t *testing.T) {
 	}
 	assertLRForwardNil := func(argument string, bindAddr *string, bindPort int, destHost string, destPort int) {
 		t.Helper()
-		assertLRFwd("-L", argument, sshArgs{LocalForward: forwardArgs{[]*forwardCfg{
-			{argument, bindAddr, bindPort, destHost, destPort}}}})
-		assertLRFwd("-R", argument, sshArgs{RemoteForward: forwardArgs{[]*forwardCfg{
-			{argument, bindAddr, bindPort, destHost, destPort}}}})
+		rule := &forward.Rule{
+			Argument: argument, BindAddr: bindAddr, BindPort: bindPort,
+			DestHost: destHost, DestPort: destPort,
+		}
+		config := forwardArgs{cfgs: []*forward.Rule{rule}}
+		assertLRFwd("-L", argument, sshArgs{LocalForward: config})
+		assertLRFwd("-R", argument, sshArgs{RemoteForward: config})
 	}
 	assertLRForward := func(argument string, bindAddr string, bindPort int, destHost string, destPort int) {
 		t.Helper()

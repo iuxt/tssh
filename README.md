@@ -37,6 +37,20 @@ python3 scripts/build.py tssh
 - `./scripts/build.py` 构建 `tssh`、`trz`、`tsz` 和 `trzsz` 到 `dist/bin/`；`./scripts/build.py website` 构建官网到 `website/public/`。使用 `all` 构建两者，使用 `--output` 指定输出目录。
 - 根目录 `VERSION` 的变更推送到 `main` 后，GitHub Actions 会自动构建、创建 `v<版本>` 标签并发布到 GitHub Releases。也可以用 `./scripts/deploy.py` 手动推送发布标签，使用 `--dry-run` 预览。官网随 `main` 的相关变更由 GitHub Pages 部署。
 
+### 源码结构
+
+命令行从 [main.go](main.go) 进入 [tssh/main.go](tssh/main.go) 的 `TsshMain`。Go 程序也可以通过 [tssh/ssh.go](tssh/ssh.go) 的 `SshLogin` 建立连接。
+
+| 功能 | 代码位置 |
+| --- | --- |
+| SSH 登录与会话 | `tssh/login_options.go` 解析目标和连接参数，`login.go` 建立连接，`session.go` 启动会话，`session_process.go` 管理子进程 |
+| 配置 | `tssh/config_*.go` 定义字段、继承和命令行覆盖规则，[internal/configfile](internal/configfile) 负责 YAML 解码、保留注释的编辑和加锁写入 |
+| 端口转发 | [internal/forward](internal/forward) 解析命令行、配置文件和编辑器共用的转发规则，`tssh/forward*.go` 负责建立转发 |
+| 交互界面 | `tssh/prompt.go` 处理主机选择和搜索，`prompt_*editor.go` 处理编辑，`prompt_*view.go` 负责渲染 |
+| 文件传输 | `tssh/trzsz.go` 接入独立的 [third_party/trzsz-go](third_party/trzsz-go) 模块 |
+
+两个 Go 模块需要分别[运行测试](AGENTS.md#go-测试)。
+
 ### YAML 配置
 
 运行 `tssh`，按 `n` 新增主机并按 `Ctrl+S` 保存。首次保存会创建 `~/.tssh/config.yaml`，Windows 路径为 `%USERPROFILE%\.tssh\config.yaml`。也可以手动创建以下文件，然后执行 `tssh web01`。

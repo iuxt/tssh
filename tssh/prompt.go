@@ -45,7 +45,7 @@ const (
 	promptChromeRows      = promptBodyTop + 3
 )
 
-// sshPrompt owns selection and search state; rendering lives in prompt_style.go.
+// sshPrompt owns selection and search state. See prompt_view.go for the host list.
 type sshPrompt struct {
 	hosts                 []*sshHost
 	visible               []*sshHost

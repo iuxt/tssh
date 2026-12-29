@@ -45,7 +45,8 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"golang.org/x/crypto/ssh"
-	"trzsz-ssh/internal/ssh"
+
+	"trzsz-ssh/internal/bcrypt_pbkdf"
 )
 
 type skSigner struct {

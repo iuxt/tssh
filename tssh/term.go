@@ -25,20 +25,33 @@ SOFTWARE.
 package tssh
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"sync"
 	"sync/atomic"
 
 	"charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
+	"github.com/mattn/go-isatty"
 )
 
-var (
-	yellowColor = lipgloss.Color("3")
-	blackColor  = lipgloss.Color("16")
-)
+var isTerminal bool = isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
+var currentTerminalWidth atomic.Int32
+
+func setTerminalTitle(title string) {
+	fmt.Fprintf(os.Stderr, "\033]0;%s\007", title)
+}
+
+var runningInRemoteSshOnce sync.Once
+var runningInRemoteSshFlag atomic.Bool
+
+func isRunningInRemoteSsh() bool {
+	runningInRemoteSshOnce.Do(func() {
+		runningInRemoteSshFlag.Store(isRemoteSshEnv(os.Getpid()))
+	})
+	return runningInRemoteSshFlag.Load()
+}
 
 var stdinFallbackBuf []byte
 var stdinFallbackMu sync.Mutex
